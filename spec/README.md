@@ -29,3 +29,5 @@ against: if the code and the spec disagree, one of them is wrong.
   liquidity pool from any wallet, on the devnet, preprod or mainnet.
 - [`minswap-liquidity.md`](minswap-liquidity.md): adding and removing liquidity
   (deposit and withdraw orders, cancelling them, and the batch that fills them).
+- [`minswap-swap.md`](minswap-swap.md): swapping on a Minswap DEX V2 pool
+  (`SwapExactIn` orders, filled by the same batch).

@@ -27,6 +27,9 @@ two transactions by two different parties:
 Until a batch fills it, the owner can **cancel** an order and take the funds
 back (a third transaction, by the wallet).
 
+Swaps are orders too and go through the same cancel and batch transactions;
+their step and arithmetic are in [`minswap-swap.md`](minswap-swap.md).
+
 ## Same transaction on every network
 
 The builders never branch on the network; they take a deployment from
@@ -72,7 +75,7 @@ expiry_setting_opt]` (`types.ak`). What fungi-fi writes:
 | refund_receiver, success_receiver | the wallet's own address (payment and stake credential) |
 | refund/success_receiver_datum | `EODNoDatum` (Constr 0) |
 | lp_asset | the pool's LP asset |
-| step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below |
+| step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below; `SwapExactIn` (Constr 0) in `minswap-swap.md` |
 | max_batcher_fee | `--max-batcher-fee`, default 2 ADA |
 | expiry_setting_opt | `None` (Constr 1): no expiry |
 
@@ -142,7 +145,8 @@ The order validator checks only that the canceller authorised it (for
 | Mint | nothing |
 | Outputs, in order | one per order, in processing order: to `success_receiver` (filled) or `refund_receiver` (killed), value **exactly** as below; then the pool, same address, new value and datum; then change |
 
-Order output values (`validate_deposit`, `validate_withdraw`):
+Order output values (`validate_deposit`, `validate_withdraw`; swaps in
+`minswap-swap.md`):
 
 - deposit filled: order value − fee − A − B + LP
 - withdraw filled: order value − fee − LP + A out + B out
