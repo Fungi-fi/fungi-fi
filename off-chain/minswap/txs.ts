@@ -11,7 +11,7 @@
 //   buildStakeRegistrationTx  register script stake credentials (legacy cert)
 //   buildCreatePoolTx         create a liquidity pool (any wallet; spec 3.4.2 and
 //                             spec/minswap-create-pool.md)
-//   buildOrderTx              place a deposit or withdraw order (any wallet)
+//   buildOrderTx              place a swap, deposit or withdraw order (any wallet)
 //   buildCancelOrdersTx       cancel the wallet's own orders
 //   buildBatchTx              apply orders to a pool (whitelisted batcher only)
 //                             (spec 3.4.3, 3.4.4 and spec/minswap-liquidity.md)
@@ -386,12 +386,12 @@ export async function buildMintTestTokenTx(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Liquidity orders: deposit and withdraw (spec 3.4.3, 3.4.4 and
-//    spec/minswap-liquidity.md)
+// 6. Orders: swap, deposit and withdraw (spec 3.4.3, 3.4.4,
+//    spec/minswap-liquidity.md and spec/minswap-swap.md)
 // ---------------------------------------------------------------------------
 //
 // On Minswap V2 a wallet never touches the pool. It locks an order at the
-// order script (deposit or withdraw), and a whitelisted batcher spends the
+// order script (swap, deposit or withdraw), and a whitelisted batcher spends the
 // order and the pool together, paying the result to the order's receiver.
 // The order transaction and the cancel transaction are what a wallet signs on
 // every network; the batch transaction is what Minswap's batchers sign on
@@ -502,13 +502,13 @@ export function decodeOrders(d: MinswapDeployment, utxos: readonly UTxO.UTxO[]):
 }
 
 /**
- * Place a deposit or withdraw order (spec 3.4.3). Any wallet; no script runs.
+ * Place a swap, deposit or withdraw order (spec 3.4.3). Any wallet; no script runs.
  *
  * Outputs: order  order script address (with the owner's stake key), inline
  *                 OrderDatum { canceller: owner's key, refund and success
  *                 receiver: the owner's address with no datum, lp_asset,
- *                 step, max_batcher_fee, no expiry }; value: the deposit or
- *                 the LP, plus max batcher fee, plus ADA to carry the result
+ *                 step, max_batcher_fee, no expiry }; value: the swap input,
+ *                 the deposit or the LP, plus max batcher fee, plus ADA to carry the result
  *          change back to the wallet
  */
 export async function buildOrderTx(
@@ -598,7 +598,7 @@ export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[]): BatchPl
 }
 
 /**
- * Apply deposit and withdraw orders to one pool (spec 3.4.4, single pool).
+ * Apply swap, deposit and withdraw orders to one pool (spec 3.4.4, single pool).
  * Only a batcher listed in the GlobalSetting can sign this.
  *
  * Reference:  GlobalSetting UTxO; pool, order and pool-batching scripts

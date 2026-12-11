@@ -202,15 +202,25 @@ function decodeExtraOrderDatum(d: Data.Data): ExtraOrderDatum {
 }
 
 /**
- * The order steps fungi-fi builds. Other steps (swaps, zap-out, …) decode as
- * `Other` so a batcher can skip them.
+ * The order steps fungi-fi builds. Other steps (exact-out swaps, zap-out, …)
+ * decode as `Other` so a batcher can skip them.
  *
+ *   SwapExactIn = Constr 0 [a_to_b_direction, SwapAmountOption, minimum_receive, killable]
  *   Deposit  = Constr 4 [DepositAmountOption, minimum_lp, killable]
  *   Withdraw = Constr 5 [WithdrawAmountOption, minimum_asset_a, minimum_asset_b, killable]
  *   DAOSpecificAmount = Constr 0 [a, b]   DAOAll = Constr 1 [deducted_a, deducted_b]
  *   WAOSpecificAmount = Constr 0 [lp]     WAOAll = Constr 1 [deducted_lp]
+ *   SAOSpecificAmount = Constr 0 [amount] SAOAll = Constr 1 [deducted_amount]
  */
 export type OrderStep =
+  | {
+      type: "SwapExactIn";
+      /** true: pay asset A, receive asset B; false: the reverse. */
+      aToB: boolean;
+      amount: { type: "Specific"; amountIn: bigint } | { type: "All"; deducted: bigint };
+      minimumReceive: bigint;
+      killable: boolean;
+    }
   | {
       type: "Deposit";
       amount:
@@ -230,6 +240,15 @@ export type OrderStep =
 
 function orderStep(s: OrderStep) {
   switch (s.type) {
+    case "SwapExactIn":
+      return Data.constr(0n, [
+        bool(s.aToB),
+        s.amount.type === "Specific"
+          ? Data.constr(0n, [Data.int(s.amount.amountIn)])
+          : Data.constr(1n, [Data.int(s.amount.deducted)]),
+        Data.int(s.minimumReceive),
+        bool(s.killable),
+      ]);
     case "Deposit":
       return Data.constr(4n, [
         s.amount.type === "Specific"
@@ -255,6 +274,17 @@ function orderStep(s: OrderStep) {
 function decodeOrderStep(d: Data.Data): OrderStep {
   const c = constrOf(d, "OrderStep");
   const f = c.fields;
+  if (c.index === 0n && f.length === 4) {
+    const opt = constrOf(f[1]!, "SwapAmountOption", undefined, 1);
+    const x = intOf(opt.fields[0], "SwapExactIn");
+    return {
+      type: "SwapExactIn",
+      aToB: boolOf(f[0], "SwapExactIn"),
+      amount: opt.index === 0n ? { type: "Specific", amountIn: x } : { type: "All", deducted: x },
+      minimumReceive: intOf(f[2], "SwapExactIn"),
+      killable: boolOf(f[3], "SwapExactIn"),
+    };
+  }
   if (c.index === 4n && f.length === 3) {
     const opt = constrOf(f[0]!, "DepositAmountOption", undefined, 2);
     const [x, y] = [intOf(opt.fields[0], "Deposit"), intOf(opt.fields[1], "Deposit")];

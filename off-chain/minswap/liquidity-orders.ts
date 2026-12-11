@@ -1,10 +1,14 @@
-// Add and remove Minswap DEX V2 liquidity from a wallet, on devnet, preprod or mainnet.
+// Swap on, add to and remove from Minswap DEX V2 pools from a wallet, on devnet,
+// preprod or mainnet.
 //
 //   npx tsx minswap/liquidity-orders.ts <command> …   (from off-chain/; or `just minswap-liquidity …`)
 //
 // Commands:
 //   pool <assetX> <assetY>
 //            show the pool: reserves, LP in circulation, fee
+//   swap <assetIn> <amountIn> <assetOut> [order options]
+//            place a swap order (SwapExactIn): pay exactly amountIn, receive
+//            at least the quote less slippage
 //   deposit <assetX> <amountX> <assetY> <amountY> [order options]
 //            place a deposit order (either amount may be 0: a one-sided deposit)
 //   withdraw <assetX> <assetY> <lpAmount|all> [order options]
@@ -13,7 +17,7 @@
 //   cancel <txHash#index>… [--account N] [--submit]
 //            cancel the wallet's own orders; the funds come back
 //   batch <assetX> <assetY> [<txHash#index>…] [--account N] [--submit]
-//            apply pending deposit/withdraw orders to the pool. Only a
+//            apply pending swap/deposit/withdraw orders to the pool. Only a
 //            batcher listed in the deployment's GlobalSetting can do this:
 //            on the devnet that is MNEMONIC account 1 (the default here);
 //            on preprod and mainnet it is Minswap's batchers.
@@ -22,7 +26,7 @@
 // (default 2000000)] [--output-ada LOVELACE (default 2000000)] [--killable]
 // [--account N] [--submit]
 //
-// On Minswap V2 a deposit or withdraw is an order: the wallet locks funds at
+// On Minswap V2 a swap, deposit or withdraw is an order: the wallet locks funds at
 // the order script and a batcher fills it against the pool. On preprod and
 // mainnet nothing is submitted without --submit (a dry run prints the plan);
 // on the devnet it is submitted.
@@ -49,6 +53,7 @@ import {
   DEFAULT_MAX_BATCHER_FEE,
   DEFAULT_OUTPUT_ADA,
   planDeposit,
+  planSwap,
   planWithdraw,
 } from "./liquidity.js";
 import { fetchReferenceScripts, type OutRef } from "./network.js";
@@ -67,7 +72,7 @@ import {
 
 // ---------- arguments ----------
 
-const COMMANDS = ["pool", "deposit", "withdraw", "orders", "cancel", "batch"] as const;
+const COMMANDS = ["pool", "swap", "deposit", "withdraw", "orders", "cancel", "batch"] as const;
 
 const argv = process.argv.slice(2);
 const { flag, has } = argParser(argv);
@@ -84,6 +89,7 @@ function usage(msg?: string): never {
   console.error(
     [
       "usage: npx tsx minswap/liquidity-orders.ts pool <assetX> <assetY>",
+      "       npx tsx minswap/liquidity-orders.ts swap <assetIn> <amountIn> <assetOut> [order options]",
       "       npx tsx minswap/liquidity-orders.ts deposit <assetX> <amountX> <assetY> <amountY> [order options]",
       "       npx tsx minswap/liquidity-orders.ts withdraw <assetX> <assetY> <lpAmount|all> [order options]",
       "       npx tsx minswap/liquidity-orders.ts orders [--account N]",
@@ -163,12 +169,41 @@ async function showPool() {
   out("fee", `${v.baseFeeANumerator}/${FEE_DENOMINATOR} (A), ${v.baseFeeBNumerator}/${FEE_DENOMINATOR} (B)`);
 }
 
-async function placeOrder(kind: "deposit" | "withdraw") {
+async function placeOrder(kind: "swap" | "deposit" | "withdraw") {
   const opts = orderOpts();
   const owner = await wallet.address();
   let pool, step, value, summary: [string, unknown][];
 
-  if (kind === "deposit") {
+  if (kind === "swap") {
+    const [x, ax, y] = rest;
+    const assetIn = asset(x);
+    const assetOut = asset(y);
+    if (unitOf(assetIn) === unitOf(assetOut)) usage("swap two different assets");
+    pool = await poolFor(assetIn, assetOut);
+    const aToB = unitOf(assetIn) === unitOf(pool.view.datum.assetA);
+    const plan = planSwap(pool.view, aToB, amount(ax), opts);
+    step = {
+      type: "SwapExactIn" as const,
+      aToB,
+      amount: { type: "Specific" as const, amountIn: plan.amountIn },
+      minimumReceive: plan.minimumReceive,
+      killable,
+    };
+    value = plan.orderValue;
+    summary = [
+      ["pay", `${fmtAsset(assetIn)} ${plan.amountIn}`],
+      ["expected", `${fmtAsset(assetOut)} ${plan.expectedOut}`],
+      ["minimum", `${fmtAsset(assetOut)} ${plan.minimumReceive} (slippage ${slippageArg}%)`],
+      ["trading fee", `${plan.tradingFeeNumerator}/${FEE_DENOMINATOR}`],
+      ["price impact", `${Number(plan.priceImpactBps) / 100}% (trading fee included)`],
+    ];
+    if (pool.view.datum.allowDynamicFee) {
+      console.warn(
+        "note: this pool allows a dynamic fee: a batcher may add up to 2% on top of the base fee, " +
+          "so a non-killable order with a tight --slippage may wait.",
+      );
+    }
+  } else if (kind === "deposit") {
     const [x, ax, y, ay] = rest;
     const [p, q] = sortPair({ asset: asset(x), amount: amount(ax) }, { asset: asset(y), amount: amount(ay) });
     pool = await poolFor(p.asset, q.asset);
@@ -233,7 +268,7 @@ async function placeOrder(kind: "deposit" | "withdraw") {
   if (hash) {
     // The order is the first output (payToAddress before change).
     console.log(`order ${hash}#0`);
-    if (network === "devnet") console.log(`fill it: just -f off-chain/Justfile minswap-liquidity batch ${rest[0]} ${rest[kind === "deposit" ? 2 : 1]} ${hash}#0`);
+    if (network === "devnet") console.log(`fill it: just -f off-chain/Justfile minswap-liquidity batch ${rest[0]} ${rest[kind === "withdraw" ? 1 : 2]} ${hash}#0`);
   }
 }
 
@@ -248,7 +283,9 @@ async function myOrders(): Promise<OrderUtxo[]> {
 function describe(o: OrderUtxo) {
   const s = o.datum.step;
   const what =
-    s.type === "Deposit"
+    s.type === "SwapExactIn"
+      ? `swap ${s.amount.type === "Specific" ? s.amount.amountIn : "all"} ${s.aToB ? "A → B" : "B → A"}, min ${s.minimumReceive}`
+      : s.type === "Deposit"
       ? s.amount.type === "Specific"
         ? `deposit ${s.amount.amountA} A + ${s.amount.amountB} B, min LP ${s.minimumLp}`
         : `deposit all, min LP ${s.minimumLp}`
@@ -311,11 +348,11 @@ async function batch() {
     const utxos = await read.getUtxos(ScriptHash.fromHex(d.hashes.orderHash)).catch(() => []);
     orders = decodeOrders(d, utxos)
       .filter((o) => unitOf(o.datum.lpAsset) === lpUnit)
-      .filter((o) => o.datum.step.type === "Deposit" || o.datum.step.type === "Withdraw")
+      .filter((o) => ["SwapExactIn", "Deposit", "Withdraw"].includes(o.datum.step.type))
       .sort((x, y) => (ref(x.utxo) < ref(y.utxo) ? -1 : 1));
     if (orders.length === 0) {
       console.error(
-        "no deposit/withdraw orders found for this pool by payment credential. If the indexer doesn't " +
+        "no swap/deposit/withdraw orders found for this pool by payment credential. If the indexer doesn't " +
           "answer credential queries, name the orders: batch <assetX> <assetY> <txHash#index>…",
       );
       process.exit(1);
@@ -354,6 +391,7 @@ async function batch() {
 
 const run: Record<(typeof COMMANDS)[number], () => Promise<unknown>> = {
   pool: showPool,
+  swap: () => placeOrder("swap"),
   deposit: () => placeOrder("deposit"),
   withdraw: () => placeOrder("withdraw"),
   orders: listOrders,

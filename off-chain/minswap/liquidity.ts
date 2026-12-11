@@ -1,17 +1,20 @@
-// Deposit / withdraw arithmetic for Minswap DEX V2, ported from the on-chain
-// code so off-chain values are exactly the ones the validators recompute.
+// Swap / deposit / withdraw arithmetic for Minswap DEX V2, ported from the
+// on-chain code so off-chain values are exactly the ones the validators recompute.
 //
-//   vendor/minswap-dex-v2/lib/amm_dex_v2/math.ak              calculate_deposit_swap_amount,
+//   vendor/minswap-dex-v2/lib/amm_dex_v2/math.ak              calculate_amount_out,
+//                                                             calculate_earned_fee_in,
+//                                                             calculate_deposit_swap_amount,
 //                                                             calculate_deposit_amount,
 //                                                             calculate_withdraw,
 //                                                             calculate_earned_fee_in_fraction
-//   vendor/minswap-dex-v2/lib/amm_dex_v2/order_validation.ak  validate_deposit, validate_withdraw,
+//   vendor/minswap-dex-v2/lib/amm_dex_v2/order_validation.ak  validate_swap_exact_in,
+//                                                             validate_deposit, validate_withdraw,
 //                                                             get_returnable_value
 //   vendor/minswap-dex-v2/lib/amm_dex_v2/pool_validation.ak   get_batching_pool (pool value)
 //
 // Two users of this module:
 //   - the wallet placing an order: what the order holds and the slippage floor
-//     (minimum_lp, minimum_asset_a/b) it writes into the datum;
+//     (minimum_receive, minimum_lp, minimum_asset_a/b) it writes into the datum;
 //   - the batcher applying orders: each order's exact output value and the
 //     pool's next state.
 // Pure: no wallet, no network. Values are Records keyed by unit ("lovelace" or
@@ -44,6 +47,18 @@ export const sameValue = (x: Value, y: Value) => {
 // ---------------------------------------------------------------------------
 // math.ak
 // ---------------------------------------------------------------------------
+
+/** calculate_amount_out: what a swap of `amountIn` pays out, after the trading fee. */
+export function amountOut(reserveIn: bigint, reserveOut: bigint, amountIn: bigint, tradingFeeNumerator: bigint): bigint {
+  const inWithFee = (FEE_DENOMINATOR - tradingFeeNumerator) * amountIn;
+  return floorDiv(inWithFee * reserveOut, FEE_DENOMINATOR * reserveIn + inWithFee);
+}
+
+/** calculate_earned_fee_in: the fee-sharing cut of a swap input, which stays in the pool's value but leaves its datum reserve. */
+export function earnedFeeIn(amountIn: bigint, tradingFeeNumerator: bigint, feeSharingNumerator: bigint | undefined): bigint {
+  if (feeSharingNumerator === undefined) return 0n;
+  return floorDiv(amountIn * tradingFeeNumerator * feeSharingNumerator, FEE_DENOMINATOR * FEE_DENOMINATOR);
+}
 
 /** calculate_earned_fee_in_fraction: the fee-sharing cut of a fractional swap input. */
 export function earnedFeeInFraction(
@@ -182,6 +197,56 @@ export const withSlippage = (x: bigint, slippageBps: bigint) => {
   return v > 0n ? v : 1n;
 };
 
+export type SwapPlan = {
+  /** true: the order pays asset A and receives asset B. */
+  aToB: boolean;
+  amountIn: bigint;
+  expectedOut: bigint;
+  minimumReceive: bigint;
+  /** The trading fee the estimate used, out of 10_000 (the pool's base fee). */
+  tradingFeeNumerator: bigint;
+  /** How far the expected rate is below the pool's spot rate, in basis points (fee included). */
+  priceImpactBps: bigint;
+  orderValue: Value;
+};
+
+/**
+ * A SwapExactIn order paying `amountIn` of one pool asset for the other. The
+ * order holds the input, the max batcher fee and `outputAda` to carry the
+ * output back.
+ *
+ * The estimate uses the pool's base fee, which is what a batch charges when its
+ * redeemer carries no volatility fee (vol_fees = [None], as fungi-fi's batcher
+ * sends). A pool with allow_dynamic_fee lets the batcher add up to
+ * max_vol_fee_numerator (2%), so slippage should cover that on such pools.
+ */
+export function planSwap(
+  pool: PoolView,
+  aToB: boolean,
+  amountIn: bigint,
+  opts: { slippageBps: bigint; maxBatcherFee: bigint; outputAda: bigint },
+): SwapPlan {
+  if (amountIn <= 0n) throw new Error("the swap amount must be positive");
+  const d = pool.datum;
+  const [assetIn, reserveIn, reserveOut, fee] = aToB
+    ? [d.assetA, d.reserveA, d.reserveB, d.baseFeeANumerator]
+    : [d.assetB, d.reserveB, d.reserveA, d.baseFeeBNumerator];
+  const expectedOut = amountOut(reserveIn, reserveOut, amountIn, fee);
+  if (expectedOut <= 0n) throw new Error(`swapping ${amountIn} returns nothing: the amount is too small for this pool`);
+  // spot output for amountIn is amountIn * reserveOut / reserveIn
+  const priceImpactBps = 10_000n - floorDiv(expectedOut * reserveIn * 10_000n, amountIn * reserveOut);
+  const orderValue = addTo({ lovelace: opts.maxBatcherFee + opts.outputAda }, unitOf(assetIn), amountIn);
+  return {
+    aToB,
+    amountIn,
+    expectedOut,
+    minimumReceive: withSlippage(expectedOut, opts.slippageBps),
+    tradingFeeNumerator: fee,
+    priceImpactBps,
+    orderValue,
+  };
+}
+
 export type DepositPlan = {
   amountA: bigint;
   amountB: bigint;
@@ -255,7 +320,8 @@ export function planWithdraw(
 }
 
 // ---------------------------------------------------------------------------
-// Applying an order (the batcher): order_validation.validate_deposit / validate_withdraw
+// Applying an order (the batcher): order_validation.validate_swap_exact_in /
+// validate_deposit / validate_withdraw
 // ---------------------------------------------------------------------------
 
 export type AppliedOrder =
@@ -263,7 +329,7 @@ export type AppliedOrder =
   | { outcome: "killed"; receiver: "refund"; outputValue: Value; state: PoolState };
 
 /**
- * Apply one deposit or withdraw order to the pool state, returning the exact
+ * Apply one swap, deposit or withdraw order to the pool state, returning the exact
  * value its output must carry and the pool's next state. Throws if the order
  * can't be included in a batch (wrong pool, bad amounts, or slippage not met
  * on a non-killable order, which stays pending until cancelled).
@@ -286,6 +352,48 @@ export function applyOrder(
   };
 
   const step = datum.step;
+  if (step.type === "SwapExactIn") {
+    if (step.minimumReceive <= 0n) throw new Error("minimum_receive must be positive");
+    const [assetIn, assetOut, reserveIn, reserveOut, fee] = step.aToB
+      ? [pool.assetA, pool.assetB, state.datumReserveA, state.datumReserveB, pool.feeA]
+      : [pool.assetB, pool.assetA, state.datumReserveB, state.datumReserveA, pool.feeB];
+    let amountIn: bigint;
+    if (step.amount.type === "Specific") amountIn = step.amount.amountIn;
+    else {
+      if (step.amount.deducted < 0n) throw new Error("negative deducted amount");
+      amountIn = quantity(value, assetIn) - step.amount.deducted;
+    }
+    if (amountIn <= 0n) throw new Error("swap amount must be positive");
+    const out = amountOut(reserveIn, reserveOut, amountIn, fee);
+    const earned = earnedFeeIn(amountIn, fee, pool.feeSharing);
+    if (out < step.minimumReceive) return killed(step.killable, `swap would pay ${out}, below minimum ${step.minimumReceive}`);
+    let outputValue = addTo(afterFee, unitOf(assetIn), -amountIn);
+    outputValue = addTo(outputValue, unitOf(assetOut), out);
+    if (Object.values(outputValue).some((q) => q < 0n)) {
+      throw new Error(`the order holds less than the ${amountIn} it swaps plus the batcher fee`);
+    }
+    return {
+      outcome: "filled",
+      receiver: "success",
+      outputValue,
+      state: step.aToB
+        ? {
+            ...state,
+            datumReserveA: state.datumReserveA + amountIn - earned,
+            datumReserveB: state.datumReserveB - out,
+            valueReserveA: state.valueReserveA + amountIn,
+            valueReserveB: state.valueReserveB - out,
+          }
+        : {
+            ...state,
+            datumReserveA: state.datumReserveA - out,
+            datumReserveB: state.datumReserveB + amountIn - earned,
+            valueReserveA: state.valueReserveA - out,
+            valueReserveB: state.valueReserveB + amountIn,
+          },
+    };
+  }
+
   if (step.type === "Deposit") {
     if (step.minimumLp <= 0n) throw new Error("minimum_lp must be positive");
     let a: bigint, b: bigint;
@@ -355,7 +463,7 @@ export function applyOrder(
     };
   }
 
-  throw new Error(`order step ${step.index} (not a deposit or withdraw) is not handled by this batcher`);
+  throw new Error(`order step ${step.index} (not a swap-exact-in, deposit or withdraw) is not handled by this batcher`);
 }
 
 // ---------------------------------------------------------------------------

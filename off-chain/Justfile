@@ -50,8 +50,8 @@ minswap step: _install
 minswap-pool *args: _install
     npx tsx minswap/create-pool.ts {{args}}
 
-# Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits
-# and withdrawals are orders that a batcher fills:
+# Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits,
+# withdrawals and swaps are orders that a batcher fills:
 #   just minswap-liquidity pool ada <policyId>.<nameHex>
 #   just minswap-liquidity deposit ada 100000000 <policyId>.<nameHex> 500000 [--slippage 1]
 #   just minswap-liquidity withdraw ada <policyId>.<nameHex> <lpAmount|all>
@@ -61,3 +61,10 @@ minswap-pool *args: _install
 # dry-runs unless --submit is given.
 minswap-liquidity *args: _install
     npx tsx minswap/liquidity-orders.ts {{args}}
+
+# Swap on a Minswap DEX V2 pool (spec/minswap-swap.md): a SwapExactIn order that a
+# batcher fills, the same order/batch path as liquidity. Fill it with
+# `just minswap-liquidity batch …`; list or cancel it with `minswap-liquidity orders | cancel`.
+#   just minswap-swap ada 10000000 <policyId>.<nameHex> [--slippage 1] [--killable]
+minswap-swap *args: _install
+    npx tsx minswap/liquidity-orders.ts swap {{args}}
