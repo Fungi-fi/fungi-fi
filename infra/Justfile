@@ -1,0 +1,53 @@
+# Infrastructure component (cardano-up) — provisions a local Cardano stack.
+# Part of fungi-fi.
+#
+# This component lives at infra/, so the project root is one level up (../).
+#
+# The providers you selected with --infra are brought up together as a single
+# cardano-up context named "fungi-fi":
+#   - Cardano Node (cardano-node)
+#   - Kupo (kupo)
+#   - Ogmios (ogmios)
+#
+# Requires Docker running and `cardano-up` on your PATH (see `cardano-init
+# doctor`). The `-c/--context` flag targets this project's stack without
+# touching your global active cardano-up context, so multiple projects coexist.
+
+# Infrastructure is a runtime stack — there is nothing to build.
+build:
+    @echo "Nothing to build — infrastructure is a runtime stack. Run 'just dev' to provision it."
+
+# Nothing to test without a running stack; kept as a no-op so the top-level
+# `just test` stays green in CI (which has no Docker / running services).
+test:
+    @echo "Nothing to test — run 'just dev' to provision the stack."
+
+# Provision the stack and publish its connection details to ../.env.
+# Long-running: cardano-up brings up the Docker services for the context.
+#
+# Network is read from ../.env (CARDANO_NETWORK), defaulting to preview. Note:
+# `context create` is a no-op if the context exists — `just clean` first to
+# re-provision on a different network.
+dev:
+    net="$(grep -E '^CARDANO_NETWORK=' ../.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"')"; cardano-up context create fungi-fi -n "${net:-preview}" 2>/dev/null || true
+    cardano-up install cardano-node --context fungi-fi
+    cardano-up install kupo --context fungi-fi
+    cardano-up install ogmios --context fungi-fi
+    cardano-up up --context fungi-fi
+    sh scripts/write-env.sh
+    @echo "Stack 'fungi-fi' is up. Connection details written to ../.env."
+
+# Stop the stack's containers. Chain data is preserved (no re-sync next time);
+# run `just teardown` for a full teardown.
+clean:
+    @cardano-up down --context fungi-fi
+    @echo "Stopped the 'fungi-fi' stack."
+
+# Remove the stack entirely: uninstalls every provider, deletes its chain data,
+# and deletes the cardano-up context. The next `just dev` re-provisions from
+# scratch (full re-sync) on the network in ../.env — the way to switch networks.
+# cardano-up refuses to delete its *active* context; `just dev` never selects it,
+# so this only fails if you ran `cardano-up context select fungi-fi`.
+teardown:
+    @cardano-up context delete -f fungi-fi
+    @echo "Removed the 'fungi-fi' stack and its chain data."
