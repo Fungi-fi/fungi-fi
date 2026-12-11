@@ -1,0 +1,26 @@
+{
+  "name": "fungi-fi-porcini",
+  "version": "0.1.0",
+  "description": "Porcini: polls the devnet's Minswap V2 liquidity pools with Evolution SDK, stores snapshots in SQLite and serves them over HTTP",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "wait-for-devnet": "node scripts/wait-for-devnet.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@evolution-sdk/evolution": "^0.5.19",
+    "dotenv": "^16.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^2.0.0"
+  }
+}

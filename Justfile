@@ -38,24 +38,35 @@ test-infra:
     @echo '{{BOLD + CYAN}}▶ infrastructure · testing{{NORMAL}}'
     @just -f infra/Justfile test
 
+# --- Porcini (Minswap V2 pool indexer) ---
+# Run the server (long-running) after the devnet: `just -f porcini/Justfile dev`.
+build-porcini:
+    @echo '{{BOLD + CYAN}}▶ porcini · typechecking{{NORMAL}}'
+    @just -f porcini/Justfile build
+
+test-porcini:
+    @echo '{{BOLD + CYAN}}▶ porcini · testing{{NORMAL}}'
+    @just -f porcini/Justfile test
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain build-infra
+build: build-on-chain build-off-chain build-porcini build-infra
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-infra test-integration
+test: build-on-chain test-on-chain test-off-chain test-porcini test-infra test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
+    just -f porcini/Justfile clean
     just -f infra/Justfile clean
     just -f devnet/Justfile clean
     rm -f blueprint/plutus.json

@@ -26,3 +26,9 @@ Thumbs.db
 
 # Minswap devnet deployment output (changes with every devnet reset)
 off-chain/minswap/deployed/
+
+# Porcini: local settings and its SQLite snapshot database
+porcini/.env
+porcini/*.sqlite
+porcini/*.sqlite-shm
+porcini/*.sqlite-wal
