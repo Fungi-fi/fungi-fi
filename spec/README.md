@@ -27,3 +27,5 @@ against: if the code and the spec disagree, one of them is wrong.
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
 - [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
   liquidity pool from any wallet, on the devnet, preprod or mainnet.
+- [`minswap-liquidity.md`](minswap-liquidity.md): adding and removing liquidity
+  (deposit and withdraw orders, cancelling them, and the batch that fills them).
