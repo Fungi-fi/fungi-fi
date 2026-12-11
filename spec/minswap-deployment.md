@@ -3,8 +3,9 @@
 > Specification of how fungi-fi deploys Minswap's DEX V2 contracts onto the
 > local devnet. The contracts are Minswap's, unchanged, vendored at
 > `vendor/minswap-dex-v2` (commit `c3293ad`). This document covers only the
-> deployment transactions; trading against the deployment (pools, orders,
-> batching) gets its own spec. Code: `off-chain/minswap/`.
+> deployment transactions. Creating pools is in
+> [`minswap-create-pool.md`](minswap-create-pool.md); orders and batching will
+> get their own specs. Code: `off-chain/minswap/`.
 
 ## Overview
 

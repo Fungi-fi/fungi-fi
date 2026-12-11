@@ -25,3 +25,5 @@ against: if the code and the spec disagree, one of them is wrong.
   generated project. Replace it with your own protocol's spec.
 - [`minswap-deployment.md`](minswap-deployment.md): deploying Minswap's DEX V2
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
+- [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
+  liquidity pool from any wallet, on the devnet, preprod or mainnet.
