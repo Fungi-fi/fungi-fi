@@ -13,20 +13,26 @@
 //            place a deposit order (either amount may be 0: a one-sided deposit)
 //   withdraw <assetX> <assetY> <lpAmount|all> [order options]
 //            place a withdraw order for that much of the wallet's LP
+//   zap-out <assetX> <assetY> <lpAmount|all> <assetOut> [order options]
+//            place a zap-out order: hand LP back and receive only assetOut
+//            (one of the pool's two assets)
 //   orders   list the wallet's pending orders
 //   cancel <txHash#index>… [--account N] [--submit]
 //            cancel the wallet's own orders; the funds come back
+//   cancel-expired [<txHash#index>…] [--account N] [--submit]
+//            return expired orders to their owners; anyone may, keeping up to
+//            each order's max tip. With no orders named: the wallet's own.
 //   batch <assetX> <assetY> [<txHash#index>…] [--account N] [--submit]
-//            apply pending swap/deposit/withdraw orders to the pool. Only a
-//            batcher listed in the deployment's GlobalSetting can do this:
-//            on the devnet that is MNEMONIC account 1 (the default here);
-//            on preprod and mainnet it is Minswap's batchers.
+//            apply pending swap/deposit/withdraw/zap-out orders to the pool.
+//            Only a batcher listed in the deployment's GlobalSetting can do
+//            this: on the devnet that is MNEMONIC account 1 (the default
+//            here); on preprod and mainnet it is Minswap's batchers.
 //
 // Order options: [--slippage PCT (default 1)] [--max-batcher-fee LOVELACE
 // (default 2000000)] [--output-ada LOVELACE (default 2000000)] [--killable]
-// [--account N] [--submit]
+// [--expires-in MINUTES [--max-tip LOVELACE (default 0)]] [--account N] [--submit]
 //
-// On Minswap V2 a swap, deposit or withdraw is an order: the wallet locks funds at
+// On Minswap V2 a swap, deposit, withdraw or zap-out is an order: the wallet locks funds at
 // the order script and a batcher fills it against the pool. On preprod and
 // mainnet nothing is submitted without --submit (a dry run prints the plan);
 // on the devnet it is submitted.
@@ -48,18 +54,24 @@ import {
   parseOutRefArg,
   setupMinswap,
 } from "./cli-common.js";
-import type { Asset } from "./data.js";
+import type { Asset, OrderExpiry, OrderStep } from "./data.js";
 import {
+  batchTimeApproximation,
   DEFAULT_MAX_BATCHER_FEE,
   DEFAULT_OUTPUT_ADA,
+  isLive,
   planDeposit,
   planSwap,
   planWithdraw,
+  planZapOut,
+  type Value,
 } from "./liquidity.js";
 import { fetchReferenceScripts, type OutRef } from "./network.js";
 import { FEE_DENOMINATOR, lpAssetName, sortPair, unitOf } from "./pool.js";
 import {
+  batchValidity,
   buildBatchTx,
+  buildCancelExpiredOrdersTx,
   buildCancelOrdersTx,
   buildOrderTx,
   decodeOrders,
@@ -72,7 +84,7 @@ import {
 
 // ---------- arguments ----------
 
-const COMMANDS = ["pool", "swap", "deposit", "withdraw", "orders", "cancel", "batch"] as const;
+const COMMANDS = ["pool", "swap", "deposit", "withdraw", "zap-out", "orders", "cancel", "cancel-expired", "batch"] as const;
 
 const argv = process.argv.slice(2);
 const { flag, has } = argParser(argv);
@@ -82,6 +94,8 @@ const accountArg = flag("account");
 const slippageArg = flag("slippage") ?? "1";
 const maxBatcherFeeArg = flag("max-batcher-fee");
 const outputAdaArg = flag("output-ada");
+const expiresInArg = flag("expires-in");
+const maxTipArg = flag("max-tip");
 const [command, ...rest] = argv;
 
 function usage(msg?: string): never {
@@ -92,10 +106,13 @@ function usage(msg?: string): never {
       "       npx tsx minswap/liquidity-orders.ts swap <assetIn> <amountIn> <assetOut> [order options]",
       "       npx tsx minswap/liquidity-orders.ts deposit <assetX> <amountX> <assetY> <amountY> [order options]",
       "       npx tsx minswap/liquidity-orders.ts withdraw <assetX> <assetY> <lpAmount|all> [order options]",
+      "       npx tsx minswap/liquidity-orders.ts zap-out <assetX> <assetY> <lpAmount|all> <assetOut> [order options]",
       "       npx tsx minswap/liquidity-orders.ts orders [--account N]",
       "       npx tsx minswap/liquidity-orders.ts cancel <txHash#index>... [--account N] [--submit]",
+      "       npx tsx minswap/liquidity-orders.ts cancel-expired [<txHash#index>...] [--account N] [--submit]",
       "       npx tsx minswap/liquidity-orders.ts batch <assetX> <assetY> [<txHash#index>...] [--account N] [--submit]",
-      "order options: [--slippage PCT] [--max-batcher-fee LOVELACE] [--output-ada LOVELACE] [--killable] [--account N] [--submit]",
+      "order options: [--slippage PCT] [--max-batcher-fee LOVELACE] [--output-ada LOVELACE] [--killable]",
+      "               [--expires-in MINUTES [--max-tip LOVELACE]] [--account N] [--submit]",
       "assets: ada, or <policyId>.<tokenNameHex>; amounts in the smallest unit",
     ].join("\n"),
   );
@@ -119,6 +136,21 @@ const orderOpts = () => ({
   maxBatcherFee: maxBatcherFeeArg === undefined ? DEFAULT_MAX_BATCHER_FEE : amount(maxBatcherFeeArg),
   outputAda: outputAdaArg === undefined ? DEFAULT_OUTPUT_ADA : amount(outputAdaArg),
 });
+
+/** --expires-in MINUTES [--max-tip LOVELACE] → the order's expiry, or none. */
+function orderExpiry(): OrderExpiry | undefined {
+  if (expiresInArg === undefined) {
+    if (maxTipArg !== undefined) usage("--max-tip only applies with --expires-in");
+    return undefined;
+  }
+  if (!/^\d+$/.test(expiresInArg) || BigInt(expiresInArg) === 0n) usage(`bad --expires-in "${expiresInArg}": whole minutes, at least 1`);
+  return {
+    time: BigInt(Date.now()) + BigInt(expiresInArg) * 60_000n,
+    maxTip: maxTipArg === undefined ? 0n : amount(maxTipArg),
+  };
+}
+
+const fmtTime = (ms: bigint) => new Date(Number(ms)).toISOString();
 
 // ---------- setup ----------
 
@@ -169,10 +201,20 @@ async function showPool() {
   out("fee", `${v.baseFeeANumerator}/${FEE_DENOMINATOR} (A), ${v.baseFeeBNumerator}/${FEE_DENOMINATOR} (B)`);
 }
 
-async function placeOrder(kind: "swap" | "deposit" | "withdraw") {
+/** The LP amount argument: a number, or `all` of the wallet's LP for this pool. */
+async function lpAmount(lpUnit: string, lpArg: string | undefined) {
+  if (lpArg !== "all") return amount(lpArg);
+  const utxos = await wallet.getWalletUtxos();
+  const lp = utxos.reduce((s, u) => s + Assets.getByUnit(u.assets, lpUnit), 0n);
+  if (lp === 0n) usage("this wallet holds none of the pool's LP token");
+  return lp;
+}
+
+async function placeOrder(kind: "swap" | "deposit" | "withdraw" | "zap-out") {
   const opts = orderOpts();
+  const expiry = orderExpiry();
   const owner = await wallet.address();
-  let pool, step, value, summary: [string, unknown][];
+  let pool, step: OrderStep, value: Value, summary: [string, unknown][];
 
   if (kind === "swap") {
     const [x, ax, y] = rest;
@@ -221,17 +263,41 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw") {
       ["expected LP", plan.expectedLp],
       ["minimum LP", `${plan.minimumLp} (slippage ${slippageArg}%)`],
     ];
+  } else if (kind === "zap-out") {
+    const [x, y, lpArg, o] = rest;
+    const assetOut = asset(o);
+    pool = await poolFor(asset(x), asset(y));
+    const v = pool.view.datum;
+    const aToB = unitOf(assetOut) === unitOf(v.assetB);
+    if (!aToB && unitOf(assetOut) !== unitOf(v.assetA)) usage("the asset to receive must be one of the pool's two assets");
+    const plan = planZapOut(pool.view, aToB, await lpAmount(unitOf(pool.view.lpAsset), lpArg), opts);
+    step = {
+      type: "ZapOut" as const,
+      aToB,
+      amount: { type: "Specific" as const, lp: plan.lp },
+      minimumReceive: plan.minimumReceive,
+      killable,
+    };
+    value = plan.orderValue;
+    const [kept, swapped] = aToB ? [v.assetB, v.assetA] : [v.assetA, v.assetB];
+    summary = [
+      ["zap out LP", plan.lp],
+      ["withdraws", `${fmtAsset(v.assetA)} ${plan.withdrawnA} + ${fmtAsset(v.assetB)} ${plan.withdrawnB}`],
+      ["swaps", `the ${fmtAsset(swapped)} share into ${fmtAsset(kept)}`],
+      ["expected", `${fmtAsset(assetOut)} ${plan.expectedOut}`],
+      ["minimum", `${fmtAsset(assetOut)} ${plan.minimumReceive} (slippage ${slippageArg}%)`],
+      ["trading fee", `${plan.tradingFeeNumerator}/${FEE_DENOMINATOR} on the swapped share`],
+    ];
+    if (v.allowDynamicFee) {
+      console.warn(
+        "note: this pool allows a dynamic fee: a batcher may add up to 2% on top of the base fee on the swapped share, " +
+          "so a non-killable order with a tight --slippage may wait.",
+      );
+    }
   } else {
     const [x, y, lpArg] = rest;
     pool = await poolFor(asset(x), asset(y));
-    const lpUnit = unitOf(pool.view.lpAsset);
-    let lp: bigint;
-    if (lpArg === "all") {
-      const utxos = await wallet.getWalletUtxos();
-      lp = utxos.reduce((s, u) => s + Assets.getByUnit(u.assets, lpUnit), 0n);
-      if (lp === 0n) usage("this wallet holds none of the pool's LP token");
-    } else lp = amount(lpArg);
-    const plan = planWithdraw(pool.view, lp, opts);
+    const plan = planWithdraw(pool.view, await lpAmount(unitOf(pool.view.lpAsset), lpArg), opts);
     step = {
       type: "Withdraw" as const,
       amount: { type: "Specific" as const, lp: plan.lp },
@@ -254,6 +320,12 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw") {
   for (const [k, v] of summary) out(k, v);
   out("max batcher fee", `${opts.maxBatcherFee} lovelace`);
   out("killable", killable ? "yes: refunded if slippage fails" : "no: waits until it can fill, or you cancel it");
+  out(
+    "expires",
+    expiry
+      ? `${fmtTime(expiry.time)}; after that no batch fills it and anyone may return it (tip up to ${expiry.maxTip} lovelace)`
+      : "never",
+  );
   out("order address", Address.toBech32(orderAddressFor(d, owner)));
 
   const built = await buildOrderTx(wallet, d, {
@@ -261,6 +333,7 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw") {
     step,
     maxBatcherFee: opts.maxBatcherFee,
     value,
+    expiry,
   });
   const tx = await built.toTransaction();
   out("fee (tx)", `${tx.body.fee} lovelace`);
@@ -268,7 +341,7 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw") {
   if (hash) {
     // The order is the first output (payToAddress before change).
     console.log(`order ${hash}#0`);
-    if (network === "devnet") console.log(`fill it: just -f off-chain/Justfile minswap-liquidity batch ${rest[0]} ${rest[kind === "withdraw" ? 1 : 2]} ${hash}#0`);
+    if (network === "devnet") console.log(`fill it: just -f off-chain/Justfile minswap-liquidity batch ${rest[0]} ${rest[kind === "withdraw" || kind === "zap-out" ? 1 : 2]} ${hash}#0`);
   }
 }
 
@@ -293,8 +366,14 @@ function describe(o: OrderUtxo) {
         ? s.amount.type === "Specific"
           ? `withdraw ${s.amount.lp} LP, min ${s.minimumA} A / ${s.minimumB} B`
           : `withdraw all LP, min ${s.minimumA} A / ${s.minimumB} B`
-        : `order step ${s.index}`;
-  return `${ref(o.utxo)}  ${what}  (LP ${o.datum.lpAsset.tokenName.slice(0, 12)}…)`;
+        : s.type === "ZapOut"
+          ? `zap out ${s.amount.type === "Specific" ? s.amount.lp : "all"} LP to ${s.aToB ? "B" : "A"}, min ${s.minimumReceive}`
+          : `order step ${s.index}`;
+  const e = o.datum.expiry;
+  const when = e
+    ? `, ${isLive(o.datum, BigInt(Date.now())) ? "expires" : "EXPIRED"} ${fmtTime(e.time)} (tip ≤ ${e.maxTip})`
+    : "";
+  return `${ref(o.utxo)}  ${what}${when}  (LP ${o.datum.lpAsset.tokenName.slice(0, 12)}…)`;
 }
 
 async function listOrders() {
@@ -335,6 +414,24 @@ async function cancel() {
   await submit(built, "cancel these orders");
 }
 
+async function cancelExpired() {
+  const now = BigInt(Date.now());
+  const orders =
+    rest.length > 0
+      ? await fetchOrders(rest.map((s) => parseOutRefArg(s, usage)))
+      : (await myOrders()).filter((o) => o.datum.expiry && !isLive(o.datum, now));
+  if (orders.length === 0) {
+    console.log(`no expired orders for account ${account} on ${network}`);
+    return;
+  }
+  const refScripts = await fetchReferenceScripts(read, loaded, ["order", "expiredOrderCancel"] as const);
+  const { built, refunds } = await buildCancelExpiredOrdersTx(wallet, d, { refScripts, networkId, now }, orders);
+  for (const r of refunds) console.log(`return  ${describe(r.order)}  tip ${r.tip}`);
+  const tx = await built.toTransaction();
+  out("fee (tx)", `${tx.body.fee} lovelace`);
+  await submit(built, "return these expired orders");
+}
+
 async function batch() {
   const pool = await poolFor(asset(rest[0]), asset(rest[1]));
   const lpUnit = unitOf(pool.view.lpAsset);
@@ -346,13 +443,17 @@ async function batch() {
     // Every order for this pool under the order script's payment credential.
     // Needs an indexer that answers credential queries; otherwise name the orders.
     const utxos = await read.getUtxos(ScriptHash.fromHex(d.hashes.orderHash)).catch(() => []);
+    // Skip orders that will have expired by the batch's time (they can only be cancelled).
+    const { from, to } = batchValidity(BigInt(Date.now()));
+    const batchTime = batchTimeApproximation(from, to);
     orders = decodeOrders(d, utxos)
       .filter((o) => unitOf(o.datum.lpAsset) === lpUnit)
-      .filter((o) => ["SwapExactIn", "Deposit", "Withdraw"].includes(o.datum.step.type))
+      .filter((o) => ["SwapExactIn", "Deposit", "Withdraw", "ZapOut"].includes(o.datum.step.type))
+      .filter((o) => isLive(o.datum, batchTime))
       .sort((x, y) => (ref(x.utxo) < ref(y.utxo) ? -1 : 1));
     if (orders.length === 0) {
       console.error(
-        "no swap/deposit/withdraw orders found for this pool by payment credential. If the indexer doesn't " +
+        "no live swap/deposit/withdraw/zap-out orders found for this pool by payment credential. If the indexer doesn't " +
           "answer credential queries, name the orders: batch <assetX> <assetY> <txHash#index>…",
       );
       process.exit(1);
@@ -394,8 +495,10 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<unknown>> = {
   swap: () => placeOrder("swap"),
   deposit: () => placeOrder("deposit"),
   withdraw: () => placeOrder("withdraw"),
+  "zap-out": () => placeOrder("zap-out"),
   orders: listOrders,
   cancel,
+  "cancel-expired": cancelExpired,
   batch,
 };
 await run[command as (typeof COMMANDS)[number]]();

@@ -6,10 +6,12 @@
 //                                                             calculate_deposit_swap_amount,
 //                                                             calculate_deposit_amount,
 //                                                             calculate_withdraw,
+//                                                             calculate_zap_out,
 //                                                             calculate_earned_fee_in_fraction
 //   vendor/minswap-dex-v2/lib/amm_dex_v2/order_validation.ak  validate_swap_exact_in,
 //                                                             validate_deposit, validate_withdraw,
-//                                                             get_returnable_value
+//                                                             validate_zap_out, apply_orders
+//                                                             (expiry), get_returnable_value
 //   vendor/minswap-dex-v2/lib/amm_dex_v2/pool_validation.ak   get_batching_pool (pool value)
 //
 // Two users of this module:
@@ -127,6 +129,31 @@ export const withdrawAmount = (reserveA: bigint, reserveB: bigint, lp: bigint, t
   floorDiv(lp * reserveA, totalLiquidity),
   floorDiv(lp * reserveB, totalLiquidity),
 ];
+
+/**
+ * calculate_zap_out: withdraw `lp`, then swap the share of the asset not
+ * wanted into the other one against the reserves left after the withdrawal.
+ * aToB: receive only B. Returns (earned_fee_a, earned_fee_b, amount_out).
+ */
+export function zapOutAmount(p: {
+  lp: bigint;
+  reserveA: bigint;
+  reserveB: bigint;
+  totalLiquidity: bigint;
+  aToB: boolean;
+  tradingFeeANumerator: bigint;
+  tradingFeeBNumerator: bigint;
+  feeSharingNumerator: bigint | undefined;
+}): [bigint, bigint, bigint] {
+  const [wA, wB] = withdrawAmount(p.reserveA, p.reserveB, p.lp, p.totalLiquidity);
+  const [rA, rB] = [p.reserveA - wA, p.reserveB - wB];
+  if (p.aToB) {
+    const extra = amountOut(rA, rB, wA, p.tradingFeeANumerator);
+    return [earnedFeeIn(wA, p.tradingFeeANumerator, p.feeSharingNumerator), 0n, wB + extra];
+  }
+  const extra = amountOut(rB, rA, wB, p.tradingFeeBNumerator);
+  return [0n, earnedFeeIn(wB, p.tradingFeeBNumerator, p.feeSharingNumerator), wA + extra];
+}
 
 // ---------------------------------------------------------------------------
 // The pool as the batching validator sees it (pool_validation.get_batching_pool)
@@ -319,9 +346,63 @@ export function planWithdraw(
   };
 }
 
+export type ZapOutPlan = {
+  /** true: the order receives only asset B. */
+  aToB: boolean;
+  lp: bigint;
+  /** The plain withdrawal the zap starts from: the share of each asset. */
+  withdrawnA: bigint;
+  withdrawnB: bigint;
+  expectedOut: bigint;
+  minimumReceive: bigint;
+  /** The trading fee on the internal swap, out of 10_000 (the base fee of the side swapped in). */
+  tradingFeeNumerator: bigint;
+  orderValue: Value;
+};
+
+/**
+ * A ZapOut order: hand `lp` LP back and receive only one asset. The batch
+ * withdraws the LP's share of A and B and swaps the unwanted share into the
+ * wanted asset in the same step, paying the trading fee on that swap. Same
+ * fee caveat as planSwap on pools with allow_dynamic_fee.
+ */
+export function planZapOut(
+  pool: PoolView,
+  aToB: boolean,
+  lp: bigint,
+  opts: { slippageBps: bigint; maxBatcherFee: bigint; outputAda: bigint },
+): ZapOutPlan {
+  if (lp <= 0n) throw new Error("the LP amount to zap out must be positive");
+  const d = pool.datum;
+  if (lp >= d.totalLiquidity) throw new Error(`${lp} LP is the whole pool (${d.totalLiquidity}): nothing would be left to swap against`);
+  const [withdrawnA, withdrawnB] = withdrawAmount(d.reserveA, d.reserveB, lp, d.totalLiquidity);
+  const [, , expectedOut] = zapOutAmount({
+    lp,
+    reserveA: d.reserveA,
+    reserveB: d.reserveB,
+    totalLiquidity: d.totalLiquidity,
+    aToB,
+    tradingFeeANumerator: d.baseFeeANumerator,
+    tradingFeeBNumerator: d.baseFeeBNumerator,
+    feeSharingNumerator: d.feeSharingNumerator,
+  });
+  if (expectedOut <= 0n) throw new Error(`zapping out ${lp} LP returns nothing: the amount is too small for this pool`);
+  const orderValue = addTo({ lovelace: opts.maxBatcherFee + opts.outputAda }, unitOf(pool.lpAsset), lp);
+  return {
+    aToB,
+    lp,
+    withdrawnA,
+    withdrawnB,
+    expectedOut,
+    minimumReceive: withSlippage(expectedOut, opts.slippageBps),
+    tradingFeeNumerator: aToB ? d.baseFeeANumerator : d.baseFeeBNumerator,
+    orderValue,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Applying an order (the batcher): order_validation.validate_swap_exact_in /
-// validate_deposit / validate_withdraw
+// validate_deposit / validate_withdraw / validate_zap_out
 // ---------------------------------------------------------------------------
 
 export type AppliedOrder =
@@ -329,7 +410,7 @@ export type AppliedOrder =
   | { outcome: "killed"; receiver: "refund"; outputValue: Value; state: PoolState };
 
 /**
- * Apply one swap, deposit or withdraw order to the pool state, returning the exact
+ * Apply one swap, deposit, withdraw or zap-out order to the pool state, returning the exact
  * value its output must carry and the pool's next state. Throws if the order
  * can't be included in a batch (wrong pool, bad amounts, or slippage not met
  * on a non-killable order, which stays pending until cancelled).
@@ -463,7 +544,56 @@ export function applyOrder(
     };
   }
 
-  throw new Error(`order step ${step.index} (not a swap-exact-in, deposit or withdraw) is not handled by this batcher`);
+  if (step.type === "ZapOut") {
+    if (step.minimumReceive <= 0n) throw new Error("minimum_receive must be positive");
+    let lp: bigint;
+    if (step.amount.type === "Specific") lp = step.amount.lp;
+    else {
+      if (step.amount.deductedLp < 0n) throw new Error("negative deducted amount");
+      lp = quantity(value, pool.lpAsset) - step.amount.deductedLp;
+    }
+    if (lp <= 0n) throw new Error("withdrawal LP amount must be positive");
+    const [earnedA, earnedB, received] = zapOutAmount({
+      lp,
+      reserveA: state.datumReserveA,
+      reserveB: state.datumReserveB,
+      totalLiquidity: state.totalLiquidity,
+      aToB: step.aToB,
+      tradingFeeANumerator: pool.feeA,
+      tradingFeeBNumerator: pool.feeB,
+      feeSharingNumerator: pool.feeSharing,
+    });
+    if (received < step.minimumReceive) {
+      return killed(step.killable, `zap-out would pay ${received}, below minimum ${step.minimumReceive}`);
+    }
+    const assetOut = step.aToB ? pool.assetB : pool.assetA;
+    let out = addTo(afterFee, unitOf(pool.lpAsset), -lp);
+    out = addTo(out, unitOf(assetOut), received);
+    if (Object.values(out).some((q) => q < 0n)) throw new Error(`the order holds less than the ${lp} LP it zaps out plus the batcher fee`);
+    // The unwanted share never leaves the pool's value: only the received asset does.
+    return {
+      outcome: "filled",
+      receiver: "success",
+      outputValue: out,
+      state: step.aToB
+        ? {
+            datumReserveA: state.datumReserveA - earnedA,
+            datumReserveB: state.datumReserveB - earnedB - received,
+            valueReserveA: state.valueReserveA,
+            valueReserveB: state.valueReserveB - received,
+            totalLiquidity: state.totalLiquidity - lp,
+          }
+        : {
+            datumReserveA: state.datumReserveA - received - earnedA,
+            datumReserveB: state.datumReserveB - earnedB,
+            valueReserveA: state.valueReserveA - received,
+            valueReserveB: state.valueReserveB,
+            totalLiquidity: state.totalLiquidity - lp,
+          },
+    };
+  }
+
+  throw new Error(`order step ${step.index} (not a swap-exact-in, deposit, withdraw or zap-out) is not handled by this batcher`);
 }
 
 // ---------------------------------------------------------------------------
@@ -492,13 +622,47 @@ export function orderInputIndexes(processingOrder: readonly OutRefKey[]): number
 // ---------------------------------------------------------------------------
 
 /**
+ * Whether a batch whose time approximation is `currentTime` may still apply
+ * the order (apply_orders: current_time_approximation <= expired_time).
+ */
+export const isLive = (datum: OrderDatum, currentTime: bigint) => !datum.expiry || currentTime <= datum.expiry.time;
+
+/**
+ * The time a batch validator sees: the midpoint of the validity range, which
+ * must be finite and at most 10 minutes wide (must_get_current_time_approximation).
+ * The ledger rounds both bounds down to a slot start, so the on-chain midpoint
+ * is never later than this one: an order live here is live on chain.
+ */
+export function batchTimeApproximation(from: bigint, to: bigint): bigint {
+  if (to <= from || to - from > 600_000n) throw new Error("a batch's validity range must be finite and at most 10 minutes");
+  return floorDiv(to - from, 2n) + from;
+}
+
+/**
  * Apply orders in processing order, each taking its full max batcher fee.
  * Returns each order's output and the pool output's exact value and datum.
  * The validator requires the pool's LP balance to move opposite to
  * total_liquidity, and every other datum field to stay the same.
+ *
+ * `currentTime` is the batch's time approximation; an order whose expiry is
+ * before it fails the whole batch on chain, so it is refused here. Orders
+ * with an expiry need it.
  */
-export function applyOrders(view: PoolView, orders: readonly { datum: OrderDatum; value: Value }[]) {
+export function applyOrders(
+  view: PoolView,
+  orders: readonly { datum: OrderDatum; value: Value }[],
+  currentTime?: bigint,
+) {
   if (orders.length === 0) throw new Error("no orders to batch");
+  for (const o of orders) {
+    if (!o.datum.expiry) continue;
+    if (currentTime === undefined) throw new Error("an order with an expiry can only be batched at a known time");
+    if (!isLive(o.datum, currentTime)) {
+      throw new Error(
+        `an order expired at ${o.datum.expiry.time}, before the batch time ${currentTime}: it can only be cancelled now`,
+      );
+    }
+  }
   const params = {
     assetA: view.datum.assetA,
     assetB: view.datum.assetB,

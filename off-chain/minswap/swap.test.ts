@@ -159,9 +159,9 @@ describe("Plutus data", () => {
       Data.constr(0n, []), // False
     ]);
     expect(CBOR.toCBORBytes(step as never)).toEqual(CBOR.toCBORBytes(expected as never));
-    expect(decodeOrderDatum(orderDatum(o))).toEqual({ ...o, expiryTime: undefined });
+    expect(decodeOrderDatum(orderDatum(o))).toEqual({ ...o, expiry: undefined });
 
     const all = order(lpAsset, { type: "SwapExactIn", aToB: false, amount: { type: "All", deducted: 7n }, minimumReceive: 1n, killable: true });
-    expect(decodeOrderDatum(orderDatum(all))).toEqual({ ...all, expiryTime: undefined });
+    expect(decodeOrderDatum(orderDatum(all))).toEqual({ ...all, expiry: undefined });
   });
 });

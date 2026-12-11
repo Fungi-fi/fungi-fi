@@ -232,18 +232,18 @@ describe("Plutus data", () => {
     ]);
     const cbor = (d: Data.Data) => CBOR.toCBORBytes(d as never);
     expect(cbor(orderDatum(o))).toEqual(cbor(expected));
-    expect(decodeOrderDatum(orderDatum(o))).toEqual({ ...o, expiryTime: undefined });
+    expect(decodeOrderDatum(orderDatum(o))).toEqual({ ...o, expiry: undefined });
 
     const w = order(lpAsset, { type: "Withdraw", amount: { type: "Specific", lp: 9n }, minimumA: 1n, minimumB: 2n, killable: false });
-    expect(decodeOrderDatum(orderDatum(w))).toEqual({ ...w, expiryTime: undefined });
+    expect(decodeOrderDatum(orderDatum(w))).toEqual({ ...w, expiry: undefined });
   });
 
-  it("reads an expiry written either as aiken's tuple-as-list or as two fields", () => {
+  it("reads an expiry in aiken's tuple-as-list form and refuses the two-field form the scripts can't read", () => {
     const lpAsset = { policyId: AUTHEN, tokenName: "dd".repeat(32) };
     const base = orderDatum(order(lpAsset, { type: "Withdraw", amount: { type: "All", deductedLp: 0n }, minimumA: 1n, minimumB: 1n, killable: false }));
     const withExpiry = (e: Data.Data) => Data.constr(0n, [...(base as unknown as { fields: readonly Data.Data[] }).fields.slice(0, 8), e]);
-    expect(decodeOrderDatum(withExpiry(Data.constr(0n, [Data.list([Data.int(123n), Data.int(1n)])]))).expiryTime).toBe(123n);
-    expect(decodeOrderDatum(withExpiry(Data.constr(0n, [Data.int(456n), Data.int(1n)]))).expiryTime).toBe(456n);
+    expect(decodeOrderDatum(withExpiry(Data.constr(0n, [Data.list([Data.int(123n), Data.int(1n)])]))).expiry).toEqual({ time: 123n, maxTip: 1n });
+    expect(() => decodeOrderDatum(withExpiry(Data.constr(0n, [Data.int(456n), Data.int(1n)])))).toThrow(/tuple-as-list/);
   });
 
   it("PoolDatum reads back", () => {

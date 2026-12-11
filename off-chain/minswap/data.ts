@@ -202,12 +202,13 @@ function decodeExtraOrderDatum(d: Data.Data): ExtraOrderDatum {
 }
 
 /**
- * The order steps fungi-fi builds. Other steps (exact-out swaps, zap-out, …)
+ * The order steps fungi-fi builds. Other steps (exact-out swaps, stop-loss, …)
  * decode as `Other` so a batcher can skip them.
  *
  *   SwapExactIn = Constr 0 [a_to_b_direction, SwapAmountOption, minimum_receive, killable]
  *   Deposit  = Constr 4 [DepositAmountOption, minimum_lp, killable]
  *   Withdraw = Constr 5 [WithdrawAmountOption, minimum_asset_a, minimum_asset_b, killable]
+ *   ZapOut   = Constr 6 [a_to_b_direction, WithdrawAmountOption, minimum_receive, killable]
  *   DAOSpecificAmount = Constr 0 [a, b]   DAOAll = Constr 1 [deducted_a, deducted_b]
  *   WAOSpecificAmount = Constr 0 [lp]     WAOAll = Constr 1 [deducted_lp]
  *   SAOSpecificAmount = Constr 0 [amount] SAOAll = Constr 1 [deducted_amount]
@@ -234,6 +235,14 @@ export type OrderStep =
       amount: { type: "Specific"; lp: bigint } | { type: "All"; deductedLp: bigint };
       minimumA: bigint;
       minimumB: bigint;
+      killable: boolean;
+    }
+  | {
+      type: "ZapOut";
+      /** true: receive only asset B (the A share is swapped to B); false: only asset A. */
+      aToB: boolean;
+      amount: { type: "Specific"; lp: bigint } | { type: "All"; deductedLp: bigint };
+      minimumReceive: bigint;
       killable: boolean;
     }
   | { type: "Other"; index: bigint };
@@ -264,6 +273,15 @@ function orderStep(s: OrderStep) {
           : Data.constr(1n, [Data.int(s.amount.deductedLp)]),
         Data.int(s.minimumA),
         Data.int(s.minimumB),
+        bool(s.killable),
+      ]);
+    case "ZapOut":
+      return Data.constr(6n, [
+        bool(s.aToB),
+        s.amount.type === "Specific"
+          ? Data.constr(0n, [Data.int(s.amount.lp)])
+          : Data.constr(1n, [Data.int(s.amount.deductedLp)]),
+        Data.int(s.minimumReceive),
         bool(s.killable),
       ]);
     case "Other":
@@ -306,8 +324,26 @@ function decodeOrderStep(d: Data.Data): OrderStep {
       killable: boolOf(f[3], "Withdraw"),
     };
   }
+  if (c.index === 6n && f.length === 4) {
+    const opt = constrOf(f[1]!, "WithdrawAmountOption", undefined, 1);
+    const x = intOf(opt.fields[0], "ZapOut");
+    return {
+      type: "ZapOut",
+      aToB: boolOf(f[0], "ZapOut"),
+      amount: opt.index === 0n ? { type: "Specific", lp: x } : { type: "All", deductedLp: x },
+      minimumReceive: intOf(f[2], "ZapOut"),
+      killable: boolOf(f[3], "ZapOut"),
+    };
+  }
   return { type: "Other", index: c.index };
 }
+
+/**
+ * expiry_setting_opt = Some((expired_time, max_tip)). After `time` (POSIX ms)
+ * no batch may apply the order, and anyone may return it to the refund
+ * receiver, keeping at most `maxTip` lovelace of it for their trouble.
+ */
+export type OrderExpiry = { time: bigint; maxTip: bigint };
 
 export type OrderDatum = {
   canceller: OrderAuthorizationMethod;
@@ -318,17 +354,41 @@ export type OrderDatum = {
   lpAsset: Asset;
   step: OrderStep;
   maxBatcherFee: bigint;
-  /** Expiry time (POSIX ms) after which anyone may cancel; fungi-fi never sets one. */
-  expiryTime?: bigint;
+  /** Absent: the order never expires (expiry_setting_opt = None). */
+  expiry?: OrderExpiry;
 };
+
+/**
+ * Option<(Int, Int)>. The deployed scripts were compiled by aiken v1.0.24,
+ * which encodes a tuple as a list, so Some((t, tip)) = Constr 0 [[t, tip]].
+ * Minswap's sample TypeScript (vendor/.../src/types/order.ts) writes
+ * Constr 0 [t, tip] instead; run against the deployed scripts, that form
+ * fails UnListData on every redeemer, owner cancel included
+ * (spec/minswap-order-expiry.md), so it is refused here in both directions.
+ */
+const expirySetting = (e: OrderExpiry | undefined) =>
+  e === undefined ? Data.constr(1n, []) : Data.constr(0n, [Data.list([Data.int(e.time), Data.int(e.maxTip)])]);
+
+function decodeExpirySetting(d: Data.Data): OrderExpiry | undefined {
+  const c = constrOf(d, "expiry_setting_opt");
+  if (c.index === 1n && c.fields.length === 0) return undefined;
+  if (c.index !== 0n) return fail("expiry_setting_opt");
+  const tuple = c.fields[0];
+  if (c.fields.length !== 1 || tuple === undefined || !Data.isList(tuple) || tuple.length !== 2) {
+    throw new Error(
+      "order expiry is not aiken's tuple-as-list encoding: the deployed order scripts cannot read it, so no batch or cancel can spend this order",
+    );
+  }
+  return { time: intOf(tuple[0], "expiry"), maxTip: intOf(tuple[1], "expiry") };
+}
 
 /**
  * OrderDatum = Constr 0 [canceller, refund_receiver, refund_receiver_datum,
  * success_receiver, success_receiver_datum, lp_asset, step, max_batcher_fee,
- * expiry_setting_opt]. The builder always writes expiry None (Constr 1).
+ * expiry_setting_opt].
  */
 export function orderDatum(o: OrderDatum) {
-  if (o.expiryTime !== undefined) throw new Error("order expiry is not supported by this builder");
+  if (o.expiry && (o.expiry.time < 0n || o.expiry.maxTip < 0n)) throw new Error("order expiry and max tip must be non-negative");
   const addr = (a: PlutusAddress) => address(a.payment, a.stake);
   return Data.constr(0n, [
     Data.constr(OAM_INDEX[o.canceller.type], [Data.bytearray(o.canceller.hash)]),
@@ -339,7 +399,7 @@ export function orderDatum(o: OrderDatum) {
     asset(o.lpAsset),
     orderStep(o.step),
     Data.int(o.maxBatcherFee),
-    Data.constr(1n, []),
+    expirySetting(o.expiry),
   ]);
 }
 
@@ -349,14 +409,6 @@ export function decodeOrderDatum(d: Data.Data): OrderDatum {
   const f = c.fields;
   const oam = constrOf(f[0]!, "OrderAuthorizationMethod", undefined, 1);
   const type = OAM_TYPES[Number(oam.index)] ?? fail("OrderAuthorizationMethod");
-  // Option<(Int, Int)>: aiken v1.0 encodes the tuple as a list; accept two
-  // flat fields as well, which is how Minswap's sample TypeScript writes it.
-  const expiry = constrOf(f[8]!, "OrderDatum");
-  let expiryTime: bigint | undefined;
-  if (expiry.index === 0n) {
-    const first = expiry.fields[0];
-    expiryTime = first !== undefined && Data.isList(first) ? intOf(first[0], "expiry") : intOf(first, "expiry");
-  }
   return {
     canceller: { type, hash: bytesOf(oam.fields[0], "OrderAuthorizationMethod") },
     refundReceiver: decodeAddress(f[1]!),
@@ -366,7 +418,7 @@ export function decodeOrderDatum(d: Data.Data): OrderDatum {
     lpAsset: decodeAsset(f[5]!),
     step: decodeOrderStep(f[6]!),
     maxBatcherFee: intOf(f[7], "OrderDatum"),
-    expiryTime,
+    expiry: decodeExpirySetting(f[8]!),
   };
 }
 
@@ -374,6 +426,7 @@ export function decodeOrderDatum(d: Data.Data): OrderDatum {
 export const OrderRedeemer = {
   ApplyOrder: () => Data.constr(0n, []),
   CancelOrderByOwner: () => Data.constr(1n, []),
+  CancelExpiredOrderByAnyone: () => Data.constr(2n, []),
 } as const;
 
 /** PoolRedeemer: Batching = Constr 0. */

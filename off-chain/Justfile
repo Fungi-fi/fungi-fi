@@ -51,12 +51,15 @@ minswap-pool *args: _install
     npx tsx minswap/create-pool.ts {{args}}
 
 # Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits,
-# withdrawals and swaps are orders that a batcher fills:
+# withdrawals, zap-outs and swaps are orders that a batcher fills:
 #   just minswap-liquidity pool ada <policyId>.<nameHex>
 #   just minswap-liquidity deposit ada 100000000 <policyId>.<nameHex> 500000 [--slippage 1]
 #   just minswap-liquidity withdraw ada <policyId>.<nameHex> <lpAmount|all>
+#   just minswap-liquidity zap-out ada <policyId>.<nameHex> <lpAmount|all> ada
 #   just minswap-liquidity orders | cancel <txHash#index>…
+#   just minswap-liquidity cancel-expired [<txHash#index>…]   (anyone, once an order has expired)
 #   just minswap-liquidity batch ada <policyId>.<nameHex> [<txHash#index>…]   (batcher: devnet account 1)
+# Any order takes --expires-in MINUTES [--max-tip LOVELACE] (spec/minswap-order-expiry.md).
 # Devnet when the devnet is up; otherwise CARDANO_NETWORK=preprod|mainnet, which
 # dry-runs unless --submit is given.
 minswap-liquidity *args: _install
@@ -68,3 +71,9 @@ minswap-liquidity *args: _install
 #   just minswap-swap ada 10000000 <policyId>.<nameHex> [--slippage 1] [--killable]
 minswap-swap *args: _install
     npx tsx minswap/liquidity-orders.ts swap {{args}}
+
+# Zap out of a Minswap DEX V2 pool (spec/minswap-zap-out.md): hand LP back and
+# receive only one of the pool's assets. Same order/batch path as liquidity.
+#   just minswap-zap-out ada <policyId>.<nameHex> <lpAmount|all> ada [--slippage 1] [--killable]
+minswap-zap-out *args: _install
+    npx tsx minswap/liquidity-orders.ts zap-out {{args}}

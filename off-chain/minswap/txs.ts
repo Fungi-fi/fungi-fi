@@ -20,6 +20,7 @@ import {
   Assets,
   Certificate,
   Client,
+  Data,
   InlineDatum,
   KeyHash,
   NativeScripts,
@@ -50,12 +51,14 @@ import {
   type CredentialHash,
   type GlobalSetting,
   type OrderDatum,
+  type OrderExpiry,
   type OrderStep,
   type PlutusAddress,
   type PoolDatum,
 } from "./data.js";
 import {
   applyOrders,
+  batchTimeApproximation,
   orderInputIndexes,
   viewPool,
   type AppliedOrder,
@@ -386,17 +389,18 @@ export async function buildMintTestTokenTx(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Orders: swap, deposit and withdraw (spec 3.4.3, 3.4.4,
-//    spec/minswap-liquidity.md and spec/minswap-swap.md)
+// 6. Orders: swap, deposit, withdraw and zap-out (spec 3.4.3, 3.4.4,
+//    spec/minswap-liquidity.md, spec/minswap-swap.md, spec/minswap-zap-out.md,
+//    spec/minswap-order-expiry.md)
 // ---------------------------------------------------------------------------
 //
 // On Minswap V2 a wallet never touches the pool. It locks an order at the
-// order script (swap, deposit or withdraw), and a whitelisted batcher spends the
-// order and the pool together, paying the result to the order's receiver.
-// The order transaction and the cancel transaction are what a wallet signs on
-// every network; the batch transaction is what Minswap's batchers sign on
-// preprod and mainnet, and what the devnet's batcher (deploy.ts account 1)
-// signs here.
+// order script (swap, deposit, withdraw or zap-out), and a whitelisted batcher
+// spends the order and the pool together, paying the result to the order's
+// receiver. The order transaction and the cancel transactions are what a
+// wallet (or, for an expired order, anyone) signs on every network; the batch
+// transaction is what Minswap's batchers sign on preprod and mainnet, and what
+// the devnet's batcher (deploy.ts account 1) signs here.
 
 export const toAssets = (v: Value) => Assets.fromRecord(v);
 export const fromAssets = (a: Assets.Assets): Value =>
@@ -502,20 +506,25 @@ export function decodeOrders(d: MinswapDeployment, utxos: readonly UTxO.UTxO[]):
 }
 
 /**
- * Place a swap, deposit or withdraw order (spec 3.4.3). Any wallet; no script runs.
+ * Place a swap, deposit, withdraw or zap-out order (spec 3.4.3). Any wallet;
+ * no script runs.
  *
  * Outputs: order  order script address (with the owner's stake key), inline
  *                 OrderDatum { canceller: owner's key, refund and success
  *                 receiver: the owner's address with no datum, lp_asset,
- *                 step, max_batcher_fee, no expiry }; value: the swap input,
- *                 the deposit or the LP, plus max batcher fee, plus ADA to carry the result
+ *                 step, max_batcher_fee, expiry (optional) }; value: the swap
+ *                 input, the deposit or the LP, plus max batcher fee, plus ADA
+ *                 to carry the result
  *          change back to the wallet
  */
 export async function buildOrderTx(
   client: Client.SigningClient,
   d: MinswapDeployment,
-  order: { lpAsset: Asset; step: OrderStep; maxBatcherFee: bigint; value: Value },
+  order: { lpAsset: Asset; step: OrderStep; maxBatcherFee: bigint; value: Value; expiry?: OrderExpiry },
 ) {
+  if (order.expiry && order.expiry.maxTip > (order.value.lovelace ?? 0n)) {
+    throw new Error(`max tip ${order.expiry.maxTip} is more than the ${order.value.lovelace ?? 0n} lovelace the order holds`);
+  }
   const owner = await client.address();
   const me = plutusAddressOf(owner);
   const datum: OrderDatum = {
@@ -527,6 +536,7 @@ export async function buildOrderTx(
     lpAsset: order.lpAsset,
     step: order.step,
     maxBatcherFee: order.maxBatcherFee,
+    expiry: order.expiry,
   };
   return client
     .newTx()
@@ -568,6 +578,86 @@ export async function buildCancelOrdersTx(
     .build();
 }
 
+/**
+ * The refunds an expired-order cancel pays, in ledger input order (tx hash,
+ * then index), which is the order validate_cancel_expired_orders pairs inputs
+ * with outputs. Each refund keeps every token and gives up at most the
+ * order's max tip in lovelace. `from` is the validity lower bound to use.
+ */
+export function planExpiredRefunds(orders: readonly OrderUtxo[], now: bigint) {
+  if (orders.length === 0) throw new Error("no orders to cancel");
+  // The ledger turns `from` into the start of its slot, up to a slot (1 s)
+  // earlier; the validator wants that start after each order's expiry.
+  const from = now - 1_000n;
+  const sorted = [...orders].sort((x, y) => {
+    const [a, b] = [TransactionHash.toHex(x.utxo.transactionId), TransactionHash.toHex(y.utxo.transactionId)];
+    return a !== b ? (a < b ? -1 : 1) : Number(x.utxo.index - y.utxo.index);
+  });
+  const refunds = sorted.map((o) => {
+    const id = `${TransactionHash.toHex(o.utxo.transactionId)}#${o.utxo.index}`;
+    const e = o.datum.expiry;
+    if (!e) throw new Error(`order ${id} has no expiry: only its owner can cancel it`);
+    if (!(e.time < from - 1_000n)) throw new Error(`order ${id} expires at ${e.time}: not yet expired`);
+    if (o.datum.refundReceiverDatum.type !== "NoDatum") {
+      throw new Error(`order ${id} refunds with a datum, which this canceller does not attach`);
+    }
+    const value = fromAssets(o.utxo.assets);
+    const lovelace = value.lovelace ?? 0n;
+    const tip = e.maxTip < lovelace ? e.maxTip : lovelace;
+    return { order: o, value: { ...value, lovelace: lovelace - tip }, tip };
+  });
+  return { from, refunds };
+}
+
+/**
+ * Return expired orders to their refund receivers (redeemer
+ * CancelExpiredOrderByAnyone). Anyone may sign this; the canceller keeps up to
+ * each order's max tip. The checks run in the expired-order-cancel withdrawal
+ * script (order_validator.validate_expired_order_cancel):
+ *
+ * Reference:  order and expired-order-cancel scripts
+ * Inputs:     the expired orders (redeemer CancelExpiredOrderByAnyone), and
+ *             the canceller's own key UTxOs. No other script input: the
+ *             validator takes every script input to be an order.
+ * Withdrawal: 0 ADA from the expired-order-cancel script's reward address
+ * Validity:   a finite lower bound after every order's expiry
+ * Outputs:    first, one per order in ledger input order (sorted by tx hash,
+ *             then index): to its refund receiver, with its datum rule, all of
+ *             its tokens and at least its lovelace minus max tip; then change
+ */
+export async function buildCancelExpiredOrdersTx(
+  client: Client.SigningClient,
+  d: MinswapDeployment,
+  ctx: { refScripts: { order: UTxO.UTxO; expiredOrderCancel: UTxO.UTxO }; networkId: number; now?: bigint },
+  orders: readonly OrderUtxo[],
+) {
+  const { from, refunds } = planExpiredRefunds(orders, ctx.now ?? BigInt(Date.now()));
+  let tx = client
+    .newTx()
+    .readFrom({ referenceInputs: [ctx.refScripts.order, ctx.refScripts.expiredOrderCancel] })
+    .collectFrom({
+      inputs: refunds.map((r) => r.order.utxo),
+      redeemer: OrderRedeemer.CancelExpiredOrderByAnyone(),
+      label: "order: CancelExpiredOrderByAnyone",
+    })
+    .withdraw({
+      stakeCredential: ScriptHash.fromHex(d.hashes.expiredOrderCancelHash),
+      amount: 0n,
+      redeemer: Data.constr(0n, []), // the script ignores its redeemer
+      label: "expired order cancel",
+    })
+    .setValidity({ from });
+  for (const r of refunds) {
+    tx = tx.payToAddress({
+      address: addressFromPlutus(r.order.datum.refundReceiver, ctx.networkId),
+      assets: toAssets(r.value),
+      // Raising lovelace to the ledger minimum only shrinks the tip, which the validator allows.
+      autoMinUtxo: true,
+    });
+  }
+  return { built: await tx.build(), refunds };
+}
+
 /** The GlobalSetting UTxO (authen script address, MSGS) and its batchers list. */
 export async function findGlobalSetting(client: UtxoReader, d: MinswapDeployment) {
   const unit = d.assets.globalSetting.policyId + d.assets.globalSetting.tokenName;
@@ -582,11 +672,16 @@ export type BatchPlan = {
   poolOut: { value: Value; datum: PoolDatum };
 };
 
-/** Work out a batch: each order's output, the input indexes and the pool's next state. */
-export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[]): BatchPlan {
+/**
+ * Work out a batch: each order's output, the input indexes and the pool's next
+ * state. `currentTime` is the batch's time approximation (needed when an order
+ * has an expiry).
+ */
+export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[], currentTime?: bigint): BatchPlan {
   const applied = applyOrders(
     pool.view,
     orders.map((o) => ({ datum: o.datum, value: fromAssets(o.utxo.assets) })),
+    currentTime,
   );
   return {
     results: applied.results.map((r, i) => ({ order: orders[i]!, ...r })),
@@ -598,7 +693,14 @@ export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[]): BatchPl
 }
 
 /**
- * Apply swap, deposit and withdraw orders to one pool (spec 3.4.4, single pool).
+ * The batch's validity range: finite both ends and at most 10 minutes wide
+ * (must_get_current_time_approximation). Its midpoint, now + 90 s, is the
+ * time the validator checks order expiries against.
+ */
+export const batchValidity = (now: bigint) => ({ from: now - 60_000n, to: now + 240_000n });
+
+/**
+ * Apply swap, deposit, withdraw and zap-out orders to one pool (spec 3.4.4, single pool).
  * Only a batcher listed in the GlobalSetting can sign this.
  *
  * Reference:  GlobalSetting UTxO; pool, order and pool-batching scripts
@@ -608,7 +710,8 @@ export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[]): BatchPl
  *             PoolBatchingRedeemer { batcher_index, orders_fee, input_indexes,
  *             None, [None] }; this is where the batching rules run
  * Signer:     the batcher's key (PAMSignature)
- * Validity:   a finite range no longer than 10 minutes
+ * Validity:   a finite range no longer than 10 minutes; its midpoint must
+ *             not be after any order's expiry
  * Outputs:    one output per order, in processing order and first in the
  *             transaction, to the order's success (or, if killed, refund)
  *             receiver with exactly the computed value; then the pool output
@@ -626,9 +729,10 @@ export async function buildBatchTx(
   pool: PoolUtxo,
   orders: readonly OrderUtxo[],
 ) {
-  const plan = planBatch(pool, orders);
   const batcher = walletKeyHash(await client.address());
   const now = BigInt(Date.now());
+  const { from, to } = batchValidity(now);
+  const plan = planBatch(pool, orders, batchTimeApproximation(from, to));
 
   let tx = client
     .newTx()
@@ -648,8 +752,7 @@ export async function buildBatchTx(
       label: "pool batching",
     })
     .addSigner({ keyHash: batcher })
-    // Finite both ends and at most 10 minutes wide (must_get_current_time_approximation).
-    .setValidity({ from: now - 60_000n, to: now + 240_000n });
+    .setValidity({ from, to });
 
   for (const r of plan.results) {
     const receiver = r.applied.receiver === "success" ? r.order.datum.successReceiver : r.order.datum.refundReceiver;
