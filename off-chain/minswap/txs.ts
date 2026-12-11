@@ -11,6 +11,10 @@
 //   buildStakeRegistrationTx  register script stake credentials (legacy cert)
 //   buildCreatePoolTx         create a liquidity pool (any wallet; spec 3.4.2 and
 //                             spec/minswap-create-pool.md)
+//   buildOrderTx              place a deposit or withdraw order (any wallet)
+//   buildCancelOrdersTx       cancel the wallet's own orders
+//   buildBatchTx              apply orders to a pool (whitelisted batcher only)
+//                             (spec 3.4.3, 3.4.4 and spec/minswap-liquidity.md)
 import {
   Address,
   Assets,
@@ -29,14 +33,35 @@ import {
 import {
   AuthenRedeemer,
   decodeFactoryDatum,
+  decodeGlobalSettingBatchers,
+  decodeOrderDatum,
+  decodePoolDatum,
   FACTORY_HEAD,
   FACTORY_TAIL,
   factoryDatum,
   factoryRedeemer,
   globalSetting,
+  orderDatum,
+  OrderRedeemer,
+  poolBatchingRedeemer,
   poolDatum,
+  PoolRedeemer,
+  type Asset,
+  type CredentialHash,
   type GlobalSetting,
+  type OrderDatum,
+  type OrderStep,
+  type PlutusAddress,
+  type PoolDatum,
 } from "./data.js";
+import {
+  applyOrders,
+  orderInputIndexes,
+  viewPool,
+  type AppliedOrder,
+  type PoolView,
+  type Value,
+} from "./liquidity.js";
 import { factoryCovers, isAda, MAX_INT64, type PoolPlan } from "./pool.js";
 import type { MinswapDeployment, ScriptName } from "./scripts.js";
 
@@ -358,6 +383,294 @@ export async function buildMintTestTokenTx(
     .mintAssets({ assets: Assets.addByHex(Assets.fromLovelace(0n), policyId, tokenNameHex, quantity) })
     .build();
   return { tx, asset: { policyId, tokenName: tokenNameHex } };
+}
+
+// ---------------------------------------------------------------------------
+// 6. Liquidity orders: deposit and withdraw (spec 3.4.3, 3.4.4 and
+//    spec/minswap-liquidity.md)
+// ---------------------------------------------------------------------------
+//
+// On Minswap V2 a wallet never touches the pool. It locks an order at the
+// order script (deposit or withdraw), and a whitelisted batcher spends the
+// order and the pool together, paying the result to the order's receiver.
+// The order transaction and the cancel transaction are what a wallet signs on
+// every network; the batch transaction is what Minswap's batchers sign on
+// preprod and mainnet, and what the devnet's batcher (deploy.ts account 1)
+// signs here.
+
+export const toAssets = (v: Value) => Assets.fromRecord(v);
+export const fromAssets = (a: Assets.Assets): Value =>
+  Object.fromEntries(Assets.getUnits(a).map((u) => [u, Assets.getByUnit(a, u)]));
+
+const credHex = (c: KeyHash.KeyHash | ScriptHash.ScriptHash): CredentialHash =>
+  c._tag === "KeyHash" ? { type: "Key", hash: KeyHash.toHex(c) } : { type: "Script", hash: ScriptHash.toHex(c) };
+const credOf = (c: CredentialHash) => (c.type === "Key" ? KeyHash.fromHex(c.hash) : ScriptHash.fromHex(c.hash));
+
+/** A ledger address as the Plutus Address an order datum carries. */
+export const plutusAddressOf = (a: Address.Address): PlutusAddress => ({
+  payment: credHex(a.paymentCredential),
+  stake: a.stakingCredential ? credHex(a.stakingCredential) : undefined,
+});
+
+/** The ledger address a Plutus Address names on `networkId`. */
+export const addressFromPlutus = (p: PlutusAddress, networkId: number) =>
+  new Address.Address({
+    networkId,
+    paymentCredential: credOf(p.payment),
+    stakingCredential: p.stake ? credOf(p.stake) : undefined,
+  });
+
+/**
+ * Where a wallet's orders go: the order script's payment credential with the
+ * wallet's own stake credential, so ADA waiting in an order stays delegated to
+ * the owner (what Minswap's interface does). A wallet without a stake key uses
+ * the enterprise order address. The validators never look at this stake part.
+ */
+export function orderAddressFor(d: MinswapDeployment, owner: Address.Address) {
+  const order = Address.fromBech32(d.addresses.order);
+  return new Address.Address({
+    networkId: order.networkId,
+    paymentCredential: order.paymentCredential,
+    stakingCredential: owner.stakingCredential,
+  });
+}
+
+export function walletKeyHash(a: Address.Address): KeyHash.KeyHash {
+  if (a.paymentCredential._tag !== "KeyHash") throw new Error("wallet payment credential is not a key");
+  return a.paymentCredential;
+}
+
+/** Anything that can query UTxOs by unit: a provider client or a wallet client. */
+export type UtxoReader = Pick<Client.SigningClient, "getUtxosWithUnit">;
+
+/** A pool UTxO, read and checked the way the batching validator reads it. */
+export type PoolUtxo = { utxo: UTxO.UTxO; view: PoolView };
+
+/**
+ * The live pool for `lpName`: the UTxO under the pool script's payment
+ * credential holding the pool NFT and that LP token. Queried by credential
+ * (pools can carry different stake parts), falling back to the creation
+ * address for indexers that only answer by address.
+ */
+export async function findPool(
+  client: UtxoReader,
+  d: MinswapDeployment,
+  lpName: string,
+): Promise<PoolUtxo | undefined> {
+  const lpAsset = { policyId: d.hashes.authenPolicyId, tokenName: lpName };
+  const msp = d.assets.poolAuthen;
+  const lpUnit = lpAsset.policyId + lpAsset.tokenName;
+  const queries = [
+    client.getUtxosWithUnit(ScriptHash.fromHex(d.hashes.poolHash), lpUnit),
+    client.getUtxosWithUnit(Address.fromBech32(d.addresses.poolCreation), lpUnit),
+  ];
+  const seen = new Map<string, UTxO.UTxO>();
+  for (const r of await Promise.allSettled(queries)) {
+    if (r.status !== "fulfilled") continue;
+    for (const u of r.value) seen.set(`${TransactionHash.toHex(u.transactionId)}#${u.index}`, u);
+  }
+  const pools: PoolUtxo[] = [];
+  for (const u of seen.values()) {
+    const pay = u.address.paymentCredential;
+    if (pay._tag !== "ScriptHash" || ScriptHash.toHex(pay) !== d.hashes.poolHash) continue;
+    if (Assets.getByUnit(u.assets, msp.policyId + msp.tokenName) !== 1n) continue;
+    if (u.datumOption?._tag !== "InlineDatum") continue;
+    const datum = decodePoolDatum(u.datumOption.data);
+    pools.push({ utxo: u, view: viewPool(datum, fromAssets(u.assets), lpAsset, msp) });
+  }
+  if (pools.length > 1) throw new Error(`${pools.length} pool UTxOs hold LP ${lpName}: expected one`);
+  return pools[0];
+}
+
+/** An order UTxO with its datum decoded. */
+export type OrderUtxo = { utxo: UTxO.UTxO; datum: OrderDatum };
+
+/** Decode the order UTxOs among `utxos` (those under the order script with an OrderDatum). */
+export function decodeOrders(d: MinswapDeployment, utxos: readonly UTxO.UTxO[]): OrderUtxo[] {
+  const out: OrderUtxo[] = [];
+  for (const u of utxos) {
+    const pay = u.address.paymentCredential;
+    if (pay._tag !== "ScriptHash" || ScriptHash.toHex(pay) !== d.hashes.orderHash) continue;
+    if (u.datumOption?._tag !== "InlineDatum") continue;
+    try {
+      out.push({ utxo: u, datum: decodeOrderDatum(u.datumOption.data) });
+    } catch {
+      // not an order datum: not ours to touch
+    }
+  }
+  return out;
+}
+
+/**
+ * Place a deposit or withdraw order (spec 3.4.3). Any wallet; no script runs.
+ *
+ * Outputs: order  order script address (with the owner's stake key), inline
+ *                 OrderDatum { canceller: owner's key, refund and success
+ *                 receiver: the owner's address with no datum, lp_asset,
+ *                 step, max_batcher_fee, no expiry }; value: the deposit or
+ *                 the LP, plus max batcher fee, plus ADA to carry the result
+ *          change back to the wallet
+ */
+export async function buildOrderTx(
+  client: Client.SigningClient,
+  d: MinswapDeployment,
+  order: { lpAsset: Asset; step: OrderStep; maxBatcherFee: bigint; value: Value },
+) {
+  const owner = await client.address();
+  const me = plutusAddressOf(owner);
+  const datum: OrderDatum = {
+    canceller: { type: "Signature", hash: KeyHash.toHex(walletKeyHash(owner)) },
+    refundReceiver: me,
+    refundReceiverDatum: { type: "NoDatum" },
+    successReceiver: me,
+    successReceiverDatum: { type: "NoDatum" },
+    lpAsset: order.lpAsset,
+    step: order.step,
+    maxBatcherFee: order.maxBatcherFee,
+  };
+  return client
+    .newTx()
+    .payToAddress({
+      address: orderAddressFor(d, owner),
+      assets: toAssets(order.value),
+      datum: new InlineDatum.InlineDatum({ data: orderDatum(datum) }),
+      autoMinUtxo: true,
+    })
+    .build();
+}
+
+/**
+ * Cancel the wallet's own orders (redeemer CancelOrderByOwner). The order
+ * validator only checks the canceller: for an OAMSignature canceller, that
+ * the transaction is signed by that key. The funds return as change.
+ */
+export async function buildCancelOrdersTx(
+  client: Client.SigningClient,
+  refScripts: { order: UTxO.UTxO },
+  orders: readonly OrderUtxo[],
+) {
+  if (orders.length === 0) throw new Error("no orders to cancel");
+  const me = KeyHash.toHex(walletKeyHash(await client.address()));
+  for (const o of orders) {
+    if (o.datum.canceller.type !== "Signature" || o.datum.canceller.hash !== me) {
+      throw new Error(`order ${TransactionHash.toHex(o.utxo.transactionId)}#${o.utxo.index} is not cancellable by this wallet`);
+    }
+  }
+  return client
+    .newTx()
+    .readFrom({ referenceInputs: [refScripts.order] })
+    .collectFrom({
+      inputs: orders.map((o) => o.utxo),
+      redeemer: OrderRedeemer.CancelOrderByOwner(),
+      label: "order: CancelOrderByOwner",
+    })
+    .addSigner({ keyHash: KeyHash.fromHex(me) })
+    .build();
+}
+
+/** The GlobalSetting UTxO (authen script address, MSGS) and its batchers list. */
+export async function findGlobalSetting(client: UtxoReader, d: MinswapDeployment) {
+  const unit = d.assets.globalSetting.policyId + d.assets.globalSetting.tokenName;
+  const [utxo] = await client.getUtxosWithUnit(Address.fromBech32(d.addresses.globalSetting), unit);
+  if (!utxo || utxo.datumOption?._tag !== "InlineDatum") throw new Error("global setting UTxO not found");
+  return { utxo, batchers: decodeGlobalSettingBatchers(utxo.datumOption.data) };
+}
+
+export type BatchPlan = {
+  results: { order: OrderUtxo; applied: AppliedOrder; fee: bigint }[];
+  inputIndexes: number[];
+  poolOut: { value: Value; datum: PoolDatum };
+};
+
+/** Work out a batch: each order's output, the input indexes and the pool's next state. */
+export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[]): BatchPlan {
+  const applied = applyOrders(
+    pool.view,
+    orders.map((o) => ({ datum: o.datum, value: fromAssets(o.utxo.assets) })),
+  );
+  return {
+    results: applied.results.map((r, i) => ({ order: orders[i]!, ...r })),
+    inputIndexes: orderInputIndexes(
+      orders.map((o) => ({ txHash: TransactionHash.toHex(o.utxo.transactionId), outputIndex: Number(o.utxo.index) })),
+    ),
+    poolOut: applied.poolOut,
+  };
+}
+
+/**
+ * Apply deposit and withdraw orders to one pool (spec 3.4.4, single pool).
+ * Only a batcher listed in the GlobalSetting can sign this.
+ *
+ * Reference:  GlobalSetting UTxO; pool, order and pool-batching scripts
+ * Inputs:     pool UTxO (redeemer Batching), each order (redeemer ApplyOrder),
+ *             the batcher's own UTxOs for the fee
+ * Withdrawal: 0 ADA from the pool-batching script's reward address, redeemer
+ *             PoolBatchingRedeemer { batcher_index, orders_fee, input_indexes,
+ *             None, [None] }; this is where the batching rules run
+ * Signer:     the batcher's key (PAMSignature)
+ * Validity:   a finite range no longer than 10 minutes
+ * Outputs:    one output per order, in processing order and first in the
+ *             transaction, to the order's success (or, if killed, refund)
+ *             receiver with exactly the computed value; then the pool output
+ *             at the same address with the new value and datum; then change
+ */
+export async function buildBatchTx(
+  client: Client.SigningClient,
+  d: MinswapDeployment,
+  ctx: {
+    refScripts: { pool: UTxO.UTxO; order: UTxO.UTxO; poolBatching: UTxO.UTxO };
+    globalSetting: UTxO.UTxO;
+    batcherIndex: number;
+    networkId: number;
+  },
+  pool: PoolUtxo,
+  orders: readonly OrderUtxo[],
+) {
+  const plan = planBatch(pool, orders);
+  const batcher = walletKeyHash(await client.address());
+  const now = BigInt(Date.now());
+
+  let tx = client
+    .newTx()
+    .readFrom({
+      referenceInputs: [ctx.globalSetting, ctx.refScripts.pool, ctx.refScripts.order, ctx.refScripts.poolBatching],
+    })
+    .collectFrom({ inputs: [pool.utxo], redeemer: PoolRedeemer.Batching(), label: "pool: Batching" })
+    .collectFrom({ inputs: orders.map((o) => o.utxo), redeemer: OrderRedeemer.ApplyOrder(), label: "order: ApplyOrder" })
+    .withdraw({
+      stakeCredential: ScriptHash.fromHex(d.hashes.poolBatchingHash),
+      amount: 0n,
+      redeemer: poolBatchingRedeemer({
+        batcherIndex: BigInt(ctx.batcherIndex),
+        ordersFee: plan.results.map((r) => r.fee),
+        inputIndexes: plan.inputIndexes,
+      }),
+      label: "pool batching",
+    })
+    .addSigner({ keyHash: batcher })
+    // Finite both ends and at most 10 minutes wide (must_get_current_time_approximation).
+    .setValidity({ from: now - 60_000n, to: now + 240_000n });
+
+  for (const r of plan.results) {
+    const receiver = r.applied.receiver === "success" ? r.order.datum.successReceiver : r.order.datum.refundReceiver;
+    const receiverDatum =
+      r.applied.receiver === "success" ? r.order.datum.successReceiverDatum : r.order.datum.refundReceiverDatum;
+    if (receiver.payment.type === "Script" && receiverDatum.type !== "NoDatum") {
+      throw new Error("orders paying a script receiver with a datum are not handled by this batcher");
+    }
+    tx = tx.payToAddress({
+      address: addressFromPlutus(receiver, ctx.networkId),
+      assets: toAssets(r.applied.outputValue),
+      autoMinUtxo: false, // the validator checks the value exactly
+    });
+  }
+  tx = tx.payToAddress({
+    address: pool.utxo.address,
+    assets: toAssets(plan.poolOut.value),
+    datum: new InlineDatum.InlineDatum({ data: poolDatum(plan.poolOut.datum) }),
+    autoMinUtxo: false,
+  });
+  return { built: await tx.build(), plan };
 }
 
 /** Sign a raw transaction with the client's wallet and submit it. */

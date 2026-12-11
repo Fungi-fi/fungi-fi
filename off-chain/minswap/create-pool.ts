@@ -20,28 +20,15 @@
 // transaction is built the same way on all three.
 import { Address, Assets, Bytes, ScriptHash, TransactionHash } from "@evolution-sdk/evolution";
 
-import { createProviderClient, loadEnv } from "../src/node.js";
-import type { Asset } from "./data.js";
-import { fetchReferenceScripts, loadNetwork, type MinswapNetwork } from "./network.js";
+import { argParser, fmtAsset, parseAmount as amountArg, parseAsset as assetArg, setupMinswap } from "./cli-common.js";
+import { fetchReferenceScripts } from "./network.js";
 import { ADA, FEE_DENOMINATOR, lpAssetName, planPool } from "./pool.js";
-import { loadMinswapBlueprint } from "./scripts.js";
 import { buildCreatePoolTx, buildMintTestTokenTx, listFactoryUtxos, selectFactory } from "./txs.js";
 
 // ---------- arguments ----------
 
 const argv = process.argv.slice(2);
-const flag = (name: string) => {
-  const i = argv.indexOf(`--${name}`);
-  if (i < 0) return undefined;
-  const v = argv[i + 1];
-  argv.splice(i, 2);
-  return v;
-};
-const has = (name: string) => {
-  const i = argv.indexOf(`--${name}`);
-  if (i >= 0) argv.splice(i, 1);
-  return i >= 0;
-};
+const { flag, has } = argParser(argv);
 const submitFlag = has("submit");
 const account = Number(flag("account") ?? "0");
 const feeArg = BigInt(flag("fee") ?? "30");
@@ -57,54 +44,15 @@ function usage(msg?: string): never {
   process.exit(1);
 }
 
-function parseAsset(s: string): Asset {
-  if (s.toLowerCase() === "ada" || s === "lovelace") return ADA;
-  const [policyId, tokenName = ""] = s.split(".");
-  if (!policyId || !/^[0-9a-f]{56}$/i.test(policyId) || !/^([0-9a-f]{2}){0,32}$/i.test(tokenName)) {
-    usage(`bad asset "${s}": use ada or <policyId>.<tokenNameHex>`);
-  }
-  return { policyId: policyId.toLowerCase(), tokenName: tokenName.toLowerCase() };
-}
-
-function parseAmount(s: string | undefined): bigint {
-  if (!s || !/^\d+$/.test(s)) usage(`bad amount "${s}": a whole number in the smallest unit`);
-  return BigInt(s);
-}
+const parseAsset = (s: string) => assetArg(s, usage);
+const parseAmount = (s: string | undefined) => amountArg(s, usage);
 
 if (!command || !["create", "pools", "mint-token"].includes(command)) usage();
 
 // ---------- setup ----------
 
-const bp = loadMinswapBlueprint();
-if (!bp) {
-  console.error("Minswap's plutus.json is missing: expected vendor/minswap-dex-v2/plutus.json at the project root.");
-  process.exit(1);
-}
-
-const envResult = loadEnv();
-if (!envResult.ok) {
-  console.error(`Missing configuration: ${envResult.missing.join(", ")}`);
-  process.exit(1);
-}
-const env = envResult.env;
-
-const network: MinswapNetwork =
-  env.provider.kind === "yaci" ? "devnet" : env.network === "preview" ? usage(
-    "Minswap DEX V2 has no preview deployment here: set CARDANO_NETWORK to preprod or mainnet, or start the devnet.",
-  ) : env.network;
-
-const loadedResult = loadNetwork(bp, network);
-if (!loadedResult.ok) {
-  console.error(loadedResult.reason);
-  process.exit(1);
-}
-const loaded = loadedResult.value;
-const d = loaded.deployment;
-
-const read = await createProviderClient(env);
-const wallet = read.withSeed({ mnemonic: env.mnemonic, accountIndex: account });
-
-const fmtAsset = (a: Asset) => (a.policyId === "" ? "ADA" : `${a.policyId}.${a.tokenName}`);
+const { network, loaded, d, read, walletFor } = await setupMinswap(usage);
+const wallet = walletFor(account);
 
 // ---------- commands ----------
 

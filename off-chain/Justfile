@@ -49,3 +49,15 @@ minswap step: _install
 # dry-runs unless --submit is given.
 minswap-pool *args: _install
     npx tsx minswap/create-pool.ts {{args}}
+
+# Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits
+# and withdrawals are orders that a batcher fills:
+#   just minswap-liquidity pool ada <policyId>.<nameHex>
+#   just minswap-liquidity deposit ada 100000000 <policyId>.<nameHex> 500000 [--slippage 1]
+#   just minswap-liquidity withdraw ada <policyId>.<nameHex> <lpAmount|all>
+#   just minswap-liquidity orders | cancel <txHash#index>…
+#   just minswap-liquidity batch ada <policyId>.<nameHex> [<txHash#index>…]   (batcher: devnet account 1)
+# Devnet when the devnet is up; otherwise CARDANO_NETWORK=preprod|mainnet, which
+# dry-runs unless --submit is given.
+minswap-liquidity *args: _install
+    npx tsx minswap/liquidity-orders.ts {{args}}

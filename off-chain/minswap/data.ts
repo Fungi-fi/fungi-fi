@@ -3,7 +3,9 @@
 // Field order and constructor indexes follow the vendored contracts:
 //   vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak   (FactoryDatum, FactoryRedeemer, Asset,
 //                                                    PoolDatum, AuthenRedeemer,
-//                                                    PoolAuthorizationMethod, GlobalSetting)
+//                                                    PoolAuthorizationMethod, GlobalSetting,
+//                                                    OrderDatum, OrderStep, OrderRedeemer,
+//                                                    PoolRedeemer, PoolBatchingRedeemer)
 //   vendor/minswap-dex-v2/src/types/global-setting.ts, tx.ts  (their own encoders)
 // The scripts are Plutus V2, so ledger types use the V2 encodings.
 import { Bytes, Data } from "@evolution-sdk/evolution";
@@ -102,6 +104,280 @@ export const poolDatum = (p: PoolDatum) =>
     optionInt(p.feeSharingNumerator),
     bool(p.allowDynamicFee),
   ]);
+
+// ---------- reading data back ----------
+
+const fail = (what: string): never => {
+  throw new Error(`not a ${what}`);
+};
+const constrOf = (d: Data.Data, what: string, index?: bigint, arity?: number) => {
+  if (!Data.isConstr(d)) return fail(what);
+  if (index !== undefined && d.index !== index) return fail(what);
+  if (arity !== undefined && d.fields.length !== arity) return fail(what);
+  return d;
+};
+const intOf = (d: Data.Data | undefined, what: string) =>
+  d !== undefined && Data.isInt(d) ? d : fail(what);
+const bytesOf = (d: Data.Data | undefined, what: string) =>
+  d !== undefined && Data.isBytes(d) ? Bytes.toHex(d) : fail(what);
+const boolOf = (d: Data.Data | undefined, what: string) => {
+  const c = constrOf(d!, what, undefined, 0);
+  return c.index === 1n;
+};
+
+export const decodeAsset = (d: Data.Data): Asset => {
+  const c = constrOf(d, "Asset", 0n, 2);
+  return { policyId: bytesOf(c.fields[0], "Asset"), tokenName: bytesOf(c.fields[1], "Asset") };
+};
+
+export type CredentialHash = { type: "Key" | "Script"; hash: string };
+
+const decodeCredential = (d: Data.Data): CredentialHash => {
+  const c = constrOf(d, "Credential", undefined, 1);
+  if (c.index > 1n) fail("Credential");
+  return { type: c.index === 0n ? "Key" : "Script", hash: bytesOf(c.fields[0], "Credential") };
+};
+
+/** A Plutus Address with an inline stake credential (or none). Pointer addresses are refused. */
+export type PlutusAddress = { payment: CredentialHash; stake?: CredentialHash };
+
+export function decodeAddress(d: Data.Data): PlutusAddress {
+  const c = constrOf(d, "Address", 0n, 2);
+  const payment = decodeCredential(c.fields[0]!);
+  const opt = constrOf(c.fields[1]!, "Address");
+  if (opt.index === 1n) return { payment };
+  const staking = constrOf(opt.fields[0]!, "Address", 0n, 1); // StakingHash; StakingPtr (1) refused
+  return { payment, stake: decodeCredential(staking.fields[0]!) };
+}
+
+/** Read a PoolDatum back from an inline datum (throws if it isn't one). */
+export function decodePoolDatum(d: Data.Data): PoolDatum {
+  const c = constrOf(d, "PoolDatum", 0n, 10);
+  const f = c.fields;
+  const staking = constrOf(f[0]!, "PoolDatum", 0n, 1);
+  const cred = decodeCredential(staking.fields[0]!);
+  const feeSharing = constrOf(f[8]!, "PoolDatum");
+  return {
+    poolBatchingStakeCredential: cred.hash,
+    assetA: decodeAsset(f[1]!),
+    assetB: decodeAsset(f[2]!),
+    totalLiquidity: intOf(f[3], "PoolDatum"),
+    reserveA: intOf(f[4], "PoolDatum"),
+    reserveB: intOf(f[5], "PoolDatum"),
+    baseFeeANumerator: intOf(f[6], "PoolDatum"),
+    baseFeeBNumerator: intOf(f[7], "PoolDatum"),
+    feeSharingNumerator: feeSharing.index === 0n ? intOf(feeSharing.fields[0], "PoolDatum") : undefined,
+    allowDynamicFee: boolOf(f[9], "PoolDatum"),
+  };
+}
+
+// ---------- orders (types.ak: OrderDatum, OrderStep, OrderRedeemer) ----------
+
+/** OrderAuthorizationMethod: OAMSignature 0, OAMSpendScript 1, OAMWithdrawScript 2, OAMMintScript 3. */
+export type OrderAuthorizationMethod = {
+  type: "Signature" | "SpendScript" | "WithdrawScript" | "MintScript";
+  hash: string;
+};
+const OAM_INDEX = { Signature: 0n, SpendScript: 1n, WithdrawScript: 2n, MintScript: 3n } as const;
+const OAM_TYPES = ["Signature", "SpendScript", "WithdrawScript", "MintScript"] as const;
+
+/** ExtraOrderDatum: EODNoDatum 0, EODDatumHash 1 [hash], EODInlineDatum 2 [hash]. */
+export type ExtraOrderDatum =
+  | { type: "NoDatum" }
+  | { type: "DatumHash"; hash: string }
+  | { type: "InlineDatum"; hash: string };
+
+const extraOrderDatum = (e: ExtraOrderDatum) =>
+  e.type === "NoDatum"
+    ? Data.constr(0n, [])
+    : Data.constr(e.type === "DatumHash" ? 1n : 2n, [Data.bytearray(e.hash)]);
+
+function decodeExtraOrderDatum(d: Data.Data): ExtraOrderDatum {
+  const c = constrOf(d, "ExtraOrderDatum");
+  if (c.index === 0n) return { type: "NoDatum" };
+  const hash = bytesOf(c.fields[0], "ExtraOrderDatum");
+  if (c.index === 1n) return { type: "DatumHash", hash };
+  if (c.index === 2n) return { type: "InlineDatum", hash };
+  return fail("ExtraOrderDatum");
+}
+
+/**
+ * The order steps fungi-fi builds. Other steps (swaps, zap-out, …) decode as
+ * `Other` so a batcher can skip them.
+ *
+ *   Deposit  = Constr 4 [DepositAmountOption, minimum_lp, killable]
+ *   Withdraw = Constr 5 [WithdrawAmountOption, minimum_asset_a, minimum_asset_b, killable]
+ *   DAOSpecificAmount = Constr 0 [a, b]   DAOAll = Constr 1 [deducted_a, deducted_b]
+ *   WAOSpecificAmount = Constr 0 [lp]     WAOAll = Constr 1 [deducted_lp]
+ */
+export type OrderStep =
+  | {
+      type: "Deposit";
+      amount:
+        | { type: "Specific"; amountA: bigint; amountB: bigint }
+        | { type: "All"; deductedA: bigint; deductedB: bigint };
+      minimumLp: bigint;
+      killable: boolean;
+    }
+  | {
+      type: "Withdraw";
+      amount: { type: "Specific"; lp: bigint } | { type: "All"; deductedLp: bigint };
+      minimumA: bigint;
+      minimumB: bigint;
+      killable: boolean;
+    }
+  | { type: "Other"; index: bigint };
+
+function orderStep(s: OrderStep) {
+  switch (s.type) {
+    case "Deposit":
+      return Data.constr(4n, [
+        s.amount.type === "Specific"
+          ? Data.constr(0n, [Data.int(s.amount.amountA), Data.int(s.amount.amountB)])
+          : Data.constr(1n, [Data.int(s.amount.deductedA), Data.int(s.amount.deductedB)]),
+        Data.int(s.minimumLp),
+        bool(s.killable),
+      ]);
+    case "Withdraw":
+      return Data.constr(5n, [
+        s.amount.type === "Specific"
+          ? Data.constr(0n, [Data.int(s.amount.lp)])
+          : Data.constr(1n, [Data.int(s.amount.deductedLp)]),
+        Data.int(s.minimumA),
+        Data.int(s.minimumB),
+        bool(s.killable),
+      ]);
+    case "Other":
+      throw new Error(`order step ${s.index} is not built by fungi-fi`);
+  }
+}
+
+function decodeOrderStep(d: Data.Data): OrderStep {
+  const c = constrOf(d, "OrderStep");
+  const f = c.fields;
+  if (c.index === 4n && f.length === 3) {
+    const opt = constrOf(f[0]!, "DepositAmountOption", undefined, 2);
+    const [x, y] = [intOf(opt.fields[0], "Deposit"), intOf(opt.fields[1], "Deposit")];
+    return {
+      type: "Deposit",
+      amount: opt.index === 0n ? { type: "Specific", amountA: x, amountB: y } : { type: "All", deductedA: x, deductedB: y },
+      minimumLp: intOf(f[1], "Deposit"),
+      killable: boolOf(f[2], "Deposit"),
+    };
+  }
+  if (c.index === 5n && f.length === 4) {
+    const opt = constrOf(f[0]!, "WithdrawAmountOption", undefined, 1);
+    const x = intOf(opt.fields[0], "Withdraw");
+    return {
+      type: "Withdraw",
+      amount: opt.index === 0n ? { type: "Specific", lp: x } : { type: "All", deductedLp: x },
+      minimumA: intOf(f[1], "Withdraw"),
+      minimumB: intOf(f[2], "Withdraw"),
+      killable: boolOf(f[3], "Withdraw"),
+    };
+  }
+  return { type: "Other", index: c.index };
+}
+
+export type OrderDatum = {
+  canceller: OrderAuthorizationMethod;
+  refundReceiver: PlutusAddress;
+  refundReceiverDatum: ExtraOrderDatum;
+  successReceiver: PlutusAddress;
+  successReceiverDatum: ExtraOrderDatum;
+  lpAsset: Asset;
+  step: OrderStep;
+  maxBatcherFee: bigint;
+  /** Expiry time (POSIX ms) after which anyone may cancel; fungi-fi never sets one. */
+  expiryTime?: bigint;
+};
+
+/**
+ * OrderDatum = Constr 0 [canceller, refund_receiver, refund_receiver_datum,
+ * success_receiver, success_receiver_datum, lp_asset, step, max_batcher_fee,
+ * expiry_setting_opt]. The builder always writes expiry None (Constr 1).
+ */
+export function orderDatum(o: OrderDatum) {
+  if (o.expiryTime !== undefined) throw new Error("order expiry is not supported by this builder");
+  const addr = (a: PlutusAddress) => address(a.payment, a.stake);
+  return Data.constr(0n, [
+    Data.constr(OAM_INDEX[o.canceller.type], [Data.bytearray(o.canceller.hash)]),
+    addr(o.refundReceiver),
+    extraOrderDatum(o.refundReceiverDatum),
+    addr(o.successReceiver),
+    extraOrderDatum(o.successReceiverDatum),
+    asset(o.lpAsset),
+    orderStep(o.step),
+    Data.int(o.maxBatcherFee),
+    Data.constr(1n, []),
+  ]);
+}
+
+/** Read an OrderDatum back (throws if it isn't one; unknown steps decode as `Other`). */
+export function decodeOrderDatum(d: Data.Data): OrderDatum {
+  const c = constrOf(d, "OrderDatum", 0n, 9);
+  const f = c.fields;
+  const oam = constrOf(f[0]!, "OrderAuthorizationMethod", undefined, 1);
+  const type = OAM_TYPES[Number(oam.index)] ?? fail("OrderAuthorizationMethod");
+  // Option<(Int, Int)>: aiken v1.0 encodes the tuple as a list; accept two
+  // flat fields as well, which is how Minswap's sample TypeScript writes it.
+  const expiry = constrOf(f[8]!, "OrderDatum");
+  let expiryTime: bigint | undefined;
+  if (expiry.index === 0n) {
+    const first = expiry.fields[0];
+    expiryTime = first !== undefined && Data.isList(first) ? intOf(first[0], "expiry") : intOf(first, "expiry");
+  }
+  return {
+    canceller: { type, hash: bytesOf(oam.fields[0], "OrderAuthorizationMethod") },
+    refundReceiver: decodeAddress(f[1]!),
+    refundReceiverDatum: decodeExtraOrderDatum(f[2]!),
+    successReceiver: decodeAddress(f[3]!),
+    successReceiverDatum: decodeExtraOrderDatum(f[4]!),
+    lpAsset: decodeAsset(f[5]!),
+    step: decodeOrderStep(f[6]!),
+    maxBatcherFee: intOf(f[7], "OrderDatum"),
+    expiryTime,
+  };
+}
+
+/** OrderRedeemer: ApplyOrder 0, CancelOrderByOwner 1, CancelExpiredOrderByAnyone 2. */
+export const OrderRedeemer = {
+  ApplyOrder: () => Data.constr(0n, []),
+  CancelOrderByOwner: () => Data.constr(1n, []),
+} as const;
+
+/** PoolRedeemer: Batching = Constr 0. */
+export const PoolRedeemer = { Batching: () => Data.constr(0n, []) } as const;
+
+/**
+ * PoolBatchingRedeemer = Constr 0 [batcher_index, orders_fee, input_indexes,
+ * pool_input_indexes_opt, vol_fees]. For a single-pool batch the pool indexes
+ * are None and vol_fees is [None] (no dynamic fee).
+ */
+export const poolBatchingRedeemer = (r: {
+  batcherIndex: bigint;
+  ordersFee: readonly bigint[];
+  inputIndexes: readonly number[];
+}) =>
+  Data.constr(0n, [
+    Data.int(r.batcherIndex),
+    Data.list(r.ordersFee.map((x) => Data.int(x))),
+    Data.bytearray(Bytes.toHex(Uint8Array.from(r.inputIndexes))),
+    Data.constr(1n, []),
+    Data.list([Data.constr(1n, [])]),
+  ]);
+
+/** The batchers list of a GlobalSetting datum (only what a batcher needs). */
+export function decodeGlobalSettingBatchers(d: Data.Data): OrderAuthorizationMethod[] {
+  const c = constrOf(d, "GlobalSetting", 0n, 6);
+  const list = c.fields[0];
+  if (list === undefined || !Data.isList(list)) return fail("GlobalSetting");
+  return list.map((m) => {
+    const x = constrOf(m, "PoolAuthorizationMethod", undefined, 1);
+    if (x.index > 2n) fail("PoolAuthorizationMethod");
+    return { type: OAM_TYPES[Number(x.index)]!, hash: bytesOf(x.fields[0], "PoolAuthorizationMethod") };
+  });
+}
 
 /** PoolAuthorizationMethod. Each hash must be 28 bytes (validate_pool_authorization_method). */
 export type PoolAuthorizationMethod =
