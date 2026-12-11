@@ -27,8 +27,11 @@ two transactions by two different parties:
 Until a batch fills it, the owner can **cancel** an order and take the funds
 back (a third transaction, by the wallet).
 
-Swaps are orders too and go through the same cancel and batch transactions;
-their step and arithmetic are in [`minswap-swap.md`](minswap-swap.md).
+Swaps and zap-outs are orders too and go through the same cancel and batch
+transactions; their steps and arithmetic are in [`minswap-swap.md`](minswap-swap.md)
+and [`minswap-zap-out.md`](minswap-zap-out.md). Any order may carry an expiry,
+after which no batch fills it and anyone may return it:
+[`minswap-order-expiry.md`](minswap-order-expiry.md).
 
 ## Same transaction on every network
 
@@ -75,9 +78,9 @@ expiry_setting_opt]` (`types.ak`). What fungi-fi writes:
 | refund_receiver, success_receiver | the wallet's own address (payment and stake credential) |
 | refund/success_receiver_datum | `EODNoDatum` (Constr 0) |
 | lp_asset | the pool's LP asset |
-| step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below; `SwapExactIn` (Constr 0) in `minswap-swap.md` |
+| step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below; `SwapExactIn` (Constr 0) in `minswap-swap.md`; `ZapOut` (Constr 6) in `minswap-zap-out.md` |
 | max_batcher_fee | `--max-batcher-fee`, default 2 ADA |
-| expiry_setting_opt | `None` (Constr 1): no expiry |
+| expiry_setting_opt | `None` (Constr 1): no expiry; with `--expires-in`, `Some((time, max_tip))` = `Constr 0 [[time, max_tip]]` (`minswap-order-expiry.md`) |
 
 ```
 Deposit  = Constr 4 [DAOSpecificAmount = Constr 0 [amount_a, amount_b], minimum_lp, killable]
@@ -85,7 +88,8 @@ Withdraw = Constr 5 [WAOSpecificAmount = Constr 0 [lp], minimum_asset_a, minimum
 killable : Bool (False = Constr 0: wait; True = Constr 1: refund if slippage fails)
 ```
 
-Redeemers: order `ApplyOrder` = Constr 0, `CancelOrderByOwner` = Constr 1;
+Redeemers: order `ApplyOrder` = Constr 0, `CancelOrderByOwner` = Constr 1,
+`CancelExpiredOrderByAnyone` = Constr 2 (`minswap-order-expiry.md`);
 pool `Batching` = Constr 0; pool batching (a withdrawal redeemer)
 `PoolBatchingRedeemer = Constr 0 [batcher_index, orders_fee: List<Int>,
 input_indexes: ByteArray, pool_input_indexes_opt: None, vol_fees: [None]]`.
@@ -141,12 +145,12 @@ The order validator checks only that the canceller authorised it (for
 | Inputs | pool (`Batching`); orders (`ApplyOrder`); the batcher's UTxOs |
 | Withdrawal | 0 ADA from the pool-batching script's reward address, redeemer `PoolBatchingRedeemer` (the batching rules run here) |
 | Required signer | the batcher's key |
-| Validity | finite at both ends, at most 10 minutes wide (`from = now − 1 min`, `to = now + 4 min`) |
+| Validity | finite at both ends, at most 10 minutes wide (`from = now − 1 min`, `to = now + 4 min`); its midpoint must not be after any order's expiry |
 | Mint | nothing |
 | Outputs, in order | one per order, in processing order: to `success_receiver` (filled) or `refund_receiver` (killed), value **exactly** as below; then the pool, same address, new value and datum; then change |
 
 Order output values (`validate_deposit`, `validate_withdraw`; swaps in
-`minswap-swap.md`):
+`minswap-swap.md`, zap-outs in `minswap-zap-out.md`):
 
 - deposit filled: order value − fee − A − B + LP
 - withdraw filled: order value − fee − LP + A out + B out
@@ -188,8 +192,12 @@ just -f off-chain/Justfile minswap-liquidity deposit ada 100000000 <policyId>.<n
 just -f off-chain/Justfile minswap-liquidity withdraw ada <policyId>.<nameHex> <lpAmount|all>
 just -f off-chain/Justfile minswap-liquidity orders
 just -f off-chain/Justfile minswap-liquidity cancel <txHash#index>…
+just -f off-chain/Justfile minswap-liquidity cancel-expired [<txHash#index>…]
 just -f off-chain/Justfile minswap-liquidity batch ada <policyId>.<nameHex> [<txHash#index>…]
 ```
+
+Every order command also takes `--expires-in MINUTES [--max-tip LOVELACE]`
+(`minswap-order-expiry.md`). `zap-out` is in `minswap-zap-out.md`.
 
 Devnet when the devnet is up (submits; `batch` defaults to account 1);
 otherwise `CARDANO_NETWORK=preprod|mainnet`, which prints the plan and the
@@ -211,7 +219,9 @@ The code is what runs on chain, so this spec follows it:
   can't choose its position anyway.
 - Minswap's sample TypeScript writes an order expiry as `Constr 0 [time,
   tip]`, while aiken v1.0 encodes `Option<(Int, Int)>` as `Constr 0 [[time,
-  tip]]`. fungi-fi never sets an expiry; its decoder reads both.
+  tip]]`. Run against the deployed scripts, only the list form can be spent;
+  an order in the flat form is locked for good. fungi-fi writes the list form
+  and refuses the flat one ([`minswap-order-expiry.md`](minswap-order-expiry.md)).
 
 ## Not yet verified on chain
 
