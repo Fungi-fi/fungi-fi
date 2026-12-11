@@ -34,3 +34,9 @@ redeem address: _install
 
 clean:
     @rm -rf node_modules dist
+
+# Minswap DEX V2 on the local devnet (spec/minswap-deployment.md). Steps, in
+# order: wallets, params, init, refs, stake, check; or `all` after wallets.
+# Needs vendor/minswap-dex-v2 at the project root and MNEMONIC in .env.local.
+minswap step: _install
+    npx tsx minswap/deploy.ts {{step}}

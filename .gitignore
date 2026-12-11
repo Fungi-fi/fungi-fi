@@ -23,3 +23,6 @@ off-chain/.env
 # OS
 .DS_Store
 Thumbs.db
+
+# Minswap devnet deployment output (changes with every devnet reset)
+off-chain/minswap/deployed/
