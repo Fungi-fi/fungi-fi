@@ -1,11 +1,12 @@
 // Plutus data for the Minswap DEX V2 deployment transactions.
 //
 // Field order and constructor indexes follow the vendored contracts:
-//   vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak   (FactoryDatum, AuthenRedeemer,
+//   vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak   (FactoryDatum, FactoryRedeemer, Asset,
+//                                                    PoolDatum, AuthenRedeemer,
 //                                                    PoolAuthorizationMethod, GlobalSetting)
 //   vendor/minswap-dex-v2/src/types/global-setting.ts, tx.ts  (their own encoders)
 // The scripts are Plutus V2, so ledger types use the V2 encodings.
-import { Data } from "@evolution-sdk/evolution";
+import { Bytes, Data } from "@evolution-sdk/evolution";
 
 // ---------- ledger types (Plutus V2) ----------
 
@@ -46,6 +47,61 @@ export const AuthenRedeemer = {
   DexInitialization: () => Data.constr(0n, []),
   CreatePool: () => Data.constr(1n, []),
 } as const;
+
+/** Bool: False = Constr 0, True = Constr 1. */
+export const bool = (b: boolean) => Data.constr(b ? 1n : 0n, []);
+
+/** Option<Int>: Some = Constr 0 [x], None = Constr 1. */
+export const optionInt = (x: bigint | undefined) =>
+  x === undefined ? Data.constr(1n, []) : Data.constr(0n, [Data.int(x)]);
+
+/** A native asset by hex policy id and hex token name; ADA is ("", ""). */
+export type Asset = { policyId: string; tokenName: string };
+
+/** Asset = Constr 0 [policy_id, asset_name]. */
+export const asset = (a: Asset) =>
+  Data.constr(0n, [Data.bytearray(a.policyId), Data.bytearray(a.tokenName)]);
+
+/** FactoryRedeemer = Constr 0 [asset_a, asset_b] (assets sorted, a < b). */
+export const factoryRedeemer = (a: Asset, b: Asset) => Data.constr(0n, [asset(a), asset(b)]);
+
+/** Read a FactoryDatum back from an inline datum; undefined if it isn't one. */
+export function decodeFactoryDatum(d: Data.Data): { head: string; tail: string } | undefined {
+  if (!Data.isConstr(d) || d.index !== 0n || d.fields.length !== 2) return undefined;
+  const [head, tail] = d.fields;
+  if (!Data.isBytes(head) || !Data.isBytes(tail)) return undefined;
+  return { head: Bytes.toHex(head), tail: Bytes.toHex(tail) };
+}
+
+export type PoolDatum = {
+  poolBatchingStakeCredential: string; // pool batching script hash (StakingHash(ScriptCredential))
+  assetA: Asset;
+  assetB: Asset;
+  totalLiquidity: bigint;
+  reserveA: bigint;
+  reserveB: bigint;
+  baseFeeANumerator: bigint;
+  baseFeeBNumerator: bigint;
+  feeSharingNumerator?: bigint;
+  allowDynamicFee: boolean;
+};
+
+/** PoolDatum = Constr 0 [pool_batching_stake_credential, asset_a, asset_b, total_liquidity,
+ *  reserve_a, reserve_b, base_fee_a_numerator, base_fee_b_numerator,
+ *  fee_sharing_numerator_opt, allow_dynamic_fee] (types.ak). */
+export const poolDatum = (p: PoolDatum) =>
+  Data.constr(0n, [
+    stakingHash("Script", p.poolBatchingStakeCredential),
+    asset(p.assetA),
+    asset(p.assetB),
+    Data.int(p.totalLiquidity),
+    Data.int(p.reserveA),
+    Data.int(p.reserveB),
+    Data.int(p.baseFeeANumerator),
+    Data.int(p.baseFeeBNumerator),
+    optionInt(p.feeSharingNumerator),
+    bool(p.allowDynamicFee),
+  ]);
 
 /** PoolAuthorizationMethod. Each hash must be 28 bytes (validate_pool_authorization_method). */
 export type PoolAuthorizationMethod =

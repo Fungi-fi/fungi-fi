@@ -40,3 +40,12 @@ clean:
 # Needs vendor/minswap-dex-v2 at the project root and MNEMONIC in .env.local.
 minswap step: _install
     npx tsx minswap/deploy.ts {{step}}
+
+# Create Minswap DEX V2 pools from a wallet (spec/minswap-create-pool.md):
+#   just minswap-pool create ada 1000000000 <policyId>.<nameHex> 5000000 [--fee 30]
+#   just minswap-pool pools
+#   just minswap-pool mint-token TEST 1000000000        (devnet only)
+# Devnet when the devnet is up; otherwise CARDANO_NETWORK=preprod|mainnet, which
+# dry-runs unless --submit is given.
+minswap-pool *args: _install
+    npx tsx minswap/create-pool.ts {{args}}

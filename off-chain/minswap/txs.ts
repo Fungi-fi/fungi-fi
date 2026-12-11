@@ -9,6 +9,8 @@
 //                             factory and global-setting UTxOs
 //   buildReferenceScriptTx    publish one script as a reference script
 //   buildStakeRegistrationTx  register script stake credentials (legacy cert)
+//   buildCreatePoolTx         create a liquidity pool (any wallet; spec 3.4.2 and
+//                             spec/minswap-create-pool.md)
 import {
   Address,
   Assets,
@@ -16,20 +18,26 @@ import {
   Client,
   InlineDatum,
   KeyHash,
+  NativeScripts,
   ScriptHash,
   Transaction,
   TransactionBody,
+  TransactionHash,
   type UTxO,
 } from "@evolution-sdk/evolution";
 
 import {
   AuthenRedeemer,
+  decodeFactoryDatum,
   FACTORY_HEAD,
   FACTORY_TAIL,
   factoryDatum,
+  factoryRedeemer,
   globalSetting,
+  poolDatum,
   type GlobalSetting,
 } from "./data.js";
+import { factoryCovers, isAda, MAX_INT64, type PoolPlan } from "./pool.js";
 import type { MinswapDeployment, ScriptName } from "./scripts.js";
 
 /** Lovelace locked in the factory and global-setting outputs (topped up to min-UTxO if short). */
@@ -185,6 +193,171 @@ export async function buildStakeRegistrationTx(
       certificates: patched as unknown as typeof certs,
     }),
   });
+}
+
+// ---------------------------------------------------------------------------
+// 4. Create a liquidity pool (any wallet)
+// ---------------------------------------------------------------------------
+
+/** A factory linked-list element on chain. */
+export type FactoryUtxo = { utxo: UTxO.UTxO; head: string; tail: string };
+
+/**
+ * Every factory UTxO: the MSF token under the factory script's payment
+ * credential, whatever stake part the address carries (the validator only
+ * matches the payment credential). Queried by credential first, which
+ * Blockfrost-style indexers serve; the enterprise factory address is also
+ * queried, for indexers that only answer by address. Results are merged.
+ */
+export async function listFactoryUtxos(
+  client: Client.SigningClient,
+  d: MinswapDeployment,
+): Promise<FactoryUtxo[]> {
+  const unit = d.assets.factory.policyId + d.assets.factory.tokenName;
+  const queries = [
+    client.getUtxosWithUnit(ScriptHash.fromHex(d.hashes.factoryHash), unit),
+    client.getUtxosWithUnit(Address.fromBech32(d.addresses.factory), unit),
+  ];
+  const seen = new Map<string, UTxO.UTxO>();
+  for (const r of await Promise.allSettled(queries)) {
+    if (r.status !== "fulfilled") continue;
+    for (const u of r.value) seen.set(`${TransactionHash.toHex(u.transactionId)}#${u.index}`, u);
+  }
+
+  const out: FactoryUtxo[] = [];
+  for (const u of seen.values()) {
+    const pay = u.address.paymentCredential;
+    if (pay._tag !== "ScriptHash" || ScriptHash.toHex(pay) !== d.hashes.factoryHash) continue;
+    if (Assets.getByUnit(u.assets, unit) !== 1n) continue;
+    if (u.datumOption?._tag !== "InlineDatum") continue;
+    const f = decodeFactoryDatum(u.datumOption.data);
+    if (f) out.push({ utxo: u, ...f });
+  }
+  return out;
+}
+
+/**
+ * The factory element whose (head, tail) brackets `lpName`. Exactly one
+ * exists unless the pool already exists, in which case `lpName` is some
+ * element's head or tail.
+ */
+export function selectFactory(factories: readonly FactoryUtxo[], lpName: string): FactoryUtxo {
+  if (factories.some((f) => f.head === lpName || f.tail === lpName)) {
+    throw new Error(`a pool with LP token ${lpName} already exists`);
+  }
+  const hits = factories.filter((f) => factoryCovers(f, lpName));
+  if (hits.length === 0) {
+    throw new Error(`no factory UTxO covers LP token ${lpName} (${factories.length} factory UTxOs found)`);
+  }
+  if (hits.length > 1) throw new Error(`${hits.length} factory UTxOs cover ${lpName}: the linked list is broken`);
+  return hits[0]!;
+}
+
+/**
+ * Create a liquidity pool (spec 3.4.2). Any wallet can do this; no admin
+ * signature is involved. Scripts come from reference inputs, as on mainnet,
+ * where the factory and authen scripts are too large to attach.
+ *
+ * Inputs:     the factory UTxO whose (head, tail) brackets the new LP name,
+ *             redeemer FactoryRedeemer { asset_a, asset_b }; plus the
+ *             wallet's UTxOs holding the initial reserves and fees
+ * Reference:  the authen and factory reference-script UTxOs
+ * Mint:       +1 MSF, +1 MSP, +MAX_INT64 LP under the authen policy,
+ *             redeemer CreatePool
+ * Outputs:    factory (head, lp)  same address as the spent factory, ADA + MSF
+ *             factory (lp, tail)  same address as the spent factory, ADA + MSF
+ *             pool                pool creation address, exactly 4.5 ADA (+ reserve A
+ *                                 if A is ADA), reserve A, reserve B, 1 MSP and
+ *                                 MAX_INT64 - (total_liquidity - 10) LP;
+ *                                 inline PoolDatum
+ *             change              to the wallet, carrying total_liquidity - 10 LP
+ */
+export async function buildCreatePoolTx(
+  client: Client.SigningClient,
+  d: MinswapDeployment,
+  refScripts: { authen: UTxO.UTxO; factory: UTxO.UTxO },
+  plan: PoolPlan,
+  factory: FactoryUtxo,
+) {
+  const policy = d.hashes.authenPolicyId;
+  const { factory: msf, poolAuthen: msp } = d.assets;
+
+  const mint = [
+    [msf.tokenName, 1n],
+    [msp.tokenName, 1n],
+    [plan.lpName, MAX_INT64],
+  ] as const;
+  const mintAssets = mint.reduce(
+    (acc, [name, q]) => Assets.addByHex(acc, policy, name, q),
+    Assets.fromLovelace(0n),
+  );
+
+  // The pool value must equal the expected value exactly, so no autoMinUtxo.
+  let poolValue = Assets.fromLovelace(plan.poolLovelace);
+  if (!isAda(plan.assetA)) {
+    poolValue = Assets.addByHex(poolValue, plan.assetA.policyId, plan.assetA.tokenName, plan.amountA);
+  }
+  poolValue = Assets.addByHex(poolValue, plan.assetB.policyId, plan.assetB.tokenName, plan.amountB);
+  poolValue = Assets.addByHex(poolValue, policy, plan.lpName, plan.poolLp);
+  poolValue = Assets.addByHex(poolValue, policy, msp.tokenName, 1n);
+
+  const factoryOut = (head: string, tail: string) => ({
+    address: factory.utxo.address,
+    assets: single(0n, msf),
+    datum: new InlineDatum.InlineDatum({ data: factoryDatum(head, tail) }),
+    autoMinUtxo: true,
+  });
+
+  return client
+    .newTx()
+    .readFrom({ referenceInputs: [refScripts.authen, refScripts.factory] })
+    .collectFrom({
+      inputs: [factory.utxo],
+      redeemer: factoryRedeemer(plan.assetA, plan.assetB),
+      label: "factory: create pool",
+    })
+    .mintAssets({
+      assets: mintAssets,
+      redeemer: AuthenRedeemer.CreatePool(),
+      label: "authen: CreatePool",
+    })
+    .payToAddress(factoryOut(factory.head, plan.lpName))
+    .payToAddress(factoryOut(plan.lpName, factory.tail))
+    .payToAddress({
+      address: Address.fromBech32(d.addresses.poolCreation),
+      assets: poolValue,
+      datum: new InlineDatum.InlineDatum({ data: poolDatum(plan.datum) }),
+      autoMinUtxo: false,
+    })
+    .build();
+}
+
+// ---------------------------------------------------------------------------
+// 5. Devnet helper: a test token to pair with ADA
+// ---------------------------------------------------------------------------
+
+/**
+ * Mint `quantity` of a token under a native-script policy signed by the
+ * wallet's payment key (one policy per wallet, any token name). For giving
+ * devnet wallets something to pool; on preprod and mainnet pools pair real
+ * tokens, and this is not part of the Minswap protocol.
+ */
+export async function buildMintTestTokenTx(
+  client: Client.SigningClient,
+  tokenNameHex: string,
+  quantity: bigint,
+) {
+  const wallet = await client.address();
+  const pkh = wallet.paymentCredential;
+  if (pkh._tag !== "KeyHash") throw new Error("wallet payment credential is not a key");
+  const script = NativeScripts.makeScriptPubKey(pkh.hash);
+  const policyId = ScriptHash.toHex(ScriptHash.fromScript(script));
+  const tx = await client
+    .newTx()
+    .attachScript({ script })
+    .mintAssets({ assets: Assets.addByHex(Assets.fromLovelace(0n), policyId, tokenNameHex, quantity) })
+    .build();
+  return { tx, asset: { policyId, tokenName: tokenNameHex } };
 }
 
 /** Sign a raw transaction with the client's wallet and submit it. */
