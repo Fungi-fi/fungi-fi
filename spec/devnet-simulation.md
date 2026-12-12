@@ -82,11 +82,20 @@ The batcher's loop:
 - **Which orders it sees:** every live order for this pool under the order
   script's payment credential, in reference order (`batch` in
   `minswap-liquidity.md`). This includes orders this run didn't place.
+  - A mainnet batcher finds them through an indexer that answers queries by
+    payment credential. The devnet's indexer answers that query with nothing,
+    so the batcher also reads each trader's own order address (the order
+    script with the trader's stake key) and merges the two.
+  - The first 3-minute run found no orders at all: it placed 55 and filled
+    none.
 - **Which it fills (`selectFillable`):** orders are added greedily, in that
   order, while the batch still plans.
   - An order whose minimum the earlier ones push out of reach is left pending,
     as Minswap's batcher leaves it.
-  - At most `--max-per-batch` (10) orders go in one batch.
+  - At most `--max-per-batch` (10) orders go in one batch. Batches of 5 to 40
+    of the run's real pending swaps all built on the devnet: 40 orders came to
+    6,556 bytes and a 2.04 ADA fee. The limit isn't the cause of a smaller
+    batch.
 - **When a batch won't build:** the cap is halved for the rest of the run. One
   order alone that fails to build counts as a failure.
 - **The batch itself:** `buildBatchTx` with the devnet's horizon-capped

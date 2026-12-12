@@ -65,6 +65,7 @@ import {
   decodeOrders,
   findGlobalSetting,
   findPool,
+  orderAddressFor,
   walletKeyHash,
   type OrderUtxo,
   type PoolUtxo,
@@ -254,6 +255,8 @@ async function run() {
     keyHash: string;
     /** The wallet's UTxOs as its own chained transactions left them; undefined: read from the chain. */
     utxos: readonly UTxO.UTxO[] | undefined;
+    /** Where its orders wait: the order script with its stake key. */
+    orderAddress: ReturnType<typeof orderAddressFor>;
     /** Its order transactions submitted and not yet confirmed. */
     inFlight: Set<string>;
     busy: boolean;
@@ -267,6 +270,7 @@ async function run() {
         client,
         address: Address.toBech32(addr),
         keyHash: KeyHash.toHex(walletKeyHash(addr)),
+        orderAddress: orderAddressFor(d, addr),
         utxos: undefined,
         inFlight: new Set<string>(),
         busy: false,
@@ -468,8 +472,18 @@ async function run() {
   // ---------- batcher ----------
   const refOf = (o: OrderUtxo) => `${TransactionHash.toHex(o.utxo.transactionId)}#${o.utxo.index}`;
 
+  /**
+   * Every order under the order script's payment credential, as a mainnet
+   * batcher finds them through its indexer. The devnet's indexer answers that
+   * query with nothing, so the traders' own order addresses are read as well
+   * and the two merged.
+   */
   async function pendingOrders(): Promise<OrderUtxo[]> {
-    const utxos = await read.getUtxos(ScriptHash.fromHex(d.hashes.orderHash));
+    const lists = await Promise.all([
+      read.getUtxos(ScriptHash.fromHex(d.hashes.orderHash)).catch(() => [] as UTxO.UTxO[]),
+      ...traders.map((t) => read.getUtxos(t.orderAddress)),
+    ]);
+    const utxos = [...new Map(lists.flat().map((u) => [`${TransactionHash.toHex(u.transactionId)}#${u.index}`, u])).values()];
     const { from, to } = batchValidity(BigInt(Date.now()), horizonMs);
     const batchTime = batchTimeApproximation(from, to);
     return decodeOrders(d, utxos)
