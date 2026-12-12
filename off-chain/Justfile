@@ -72,6 +72,17 @@ minswap-tokens *args: _install
 minswap-pools-config *args: _install
     npx tsx minswap/pools-config.ts {{args}}
 
+# The devnet's trader wallets (spec/devnet-traders.md): account 4 is kept for the
+# fungi-fi protocol; accounts 5-19 get a random share of the test tokens from
+# the liquidity wallet, in one transaction, from a fresh seed per devnet (recorded
+# in minswap/deployed/devnet/traders.json). Run after `just minswap pools`.
+#   just minswap-traders distribute [--seed S] [--submit]   (devnet; dry run without --submit)
+#   just minswap-traders plan [--seed S]                    (offline preview)
+#   just minswap-traders show                               (this chain's record)
+#   just minswap-traders balances                           (devnet)
+minswap-traders *args: _install
+    npx tsx minswap/traders.ts {{args}}
+
 # Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits,
 # withdrawals, zap-outs and swaps are orders that a batcher fills:
 #   just minswap-liquidity pool ada <policyId>.<nameHex>
