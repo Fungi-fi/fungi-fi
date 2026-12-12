@@ -3,9 +3,13 @@
 //   npx tsx minswap/create-pool.ts <command> …     (from off-chain/; or `just minswap-pool …`)
 //
 // Commands:
-//   create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--submit]
+//   create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--script] [--dry-run] [--submit]
 //            build the create-pool transaction; on devnet it is submitted, on
-//            preprod and mainnet only with --submit (otherwise a dry run)
+//            preprod and mainnet only with --submit (otherwise a dry run).
+//            --script: fungi-fi's txValidator owns the pool's reserves and
+//            receives the LP; the fungi-fi protocol wallet (account 4, no
+//            --account) signs and pays the fee (spec/minswap-script-owner.md).
+//            --dry-run: never submit.
 //   pools    list the pools of the deployment
 //   mint-token <name> <quantity> [--account N]
 //            devnet only: mint a test token to pair with ADA
@@ -22,6 +26,7 @@ import { Address, Assets, Bytes, ScriptHash, TransactionHash } from "@evolution-
 
 import { argParser, fmtAsset, parseAmount as amountArg, parseAsset as assetArg, setupMinswap } from "./cli-common.js";
 import { fetchReferenceScripts } from "./network.js";
+import { datumStorePath, loadDatumStore, loadTxValidator, protocolAccount, scriptOwner, storeResolver } from "./script-owner.js";
 import { ADA, FEE_DENOMINATOR, lpAssetName, planPool } from "./pool.js";
 import { buildCreatePoolTx, buildMintTestTokenTx, listFactoryUtxos, selectFactory } from "./txs.js";
 
@@ -30,14 +35,16 @@ import { buildCreatePoolTx, buildMintTestTokenTx, listFactoryUtxos, selectFactor
 const argv = process.argv.slice(2);
 const { flag, has } = argParser(argv);
 const submitFlag = has("submit");
-const account = Number(flag("account") ?? "0");
+const scriptFlag = has("script");
+const dryRun = has("dry-run");
+const accountArg = flag("account");
 const feeArg = BigInt(flag("fee") ?? "30");
 const [command, ...rest] = argv;
 
 function usage(msg?: string): never {
   if (msg) console.error(msg);
   console.error(
-    "usage: npx tsx minswap/create-pool.ts create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--submit]\n" +
+    "usage: npx tsx minswap/create-pool.ts create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--script] [--dry-run] [--submit]\n" +
       "       npx tsx minswap/create-pool.ts pools\n" +
       "       npx tsx minswap/create-pool.ts mint-token <name> <quantity> [--account N]",
   );
@@ -51,7 +58,13 @@ if (!command || !["create", "pools", "mint-token"].includes(command)) usage();
 
 // ---------- setup ----------
 
-const { network, loaded, d, read, walletFor } = await setupMinswap(usage);
+const { network, loaded, d, read, walletFor, networkId } = await setupMinswap(usage);
+if (scriptFlag && command !== "create") usage("--script applies to create");
+if (scriptFlag && accountArg !== undefined) {
+  usage(`no --account with --script: the fungi-fi protocol wallet (account ${protocolAccount()}) signs and pays the fee`);
+}
+// With --script, the fungi-fi protocol wallet always signs and pays the fee.
+const account = scriptFlag ? protocolAccount() : Number(accountArg ?? "0");
 const wallet = walletFor(account);
 
 // ---------- commands ----------
@@ -75,20 +88,34 @@ async function create() {
   const refScripts = await fetchReferenceScripts(read, loaded, ["authen", "factory"] as const);
 
   console.log(`network         ${network}`);
-  console.log(`wallet          ${Address.toBech32(await wallet.address())} (account ${account})`);
+  let funds;
+  if (scriptFlag) {
+    const v = loadTxValidator();
+    if (!v.ok) usage(v.reason);
+    const owner = scriptOwner(v.script, networkId);
+    funds = { owner, utxos: await read.getUtxos(owner.address), datums: storeResolver(loadDatumStore(datumStorePath(network))) };
+    console.log(`owner           ${Address.toBech32(owner.address)} (txValidator script ${owner.hash})`);
+    console.log(`fees paid by    ${Address.toBech32(await wallet.address())} (fungi-fi protocol wallet, account ${account})`);
+  } else {
+    console.log(`wallet          ${Address.toBech32(await wallet.address())} (account ${account})`);
+  }
   console.log(`pair            A ${fmtAsset(plan.assetA)} ${plan.amountA}`);
   console.log(`                B ${fmtAsset(plan.assetB)} ${plan.amountB}`);
   console.log(`fee             ${plan.datum.baseFeeANumerator}/${FEE_DENOMINATOR}`);
   console.log(`LP token        ${d.hashes.authenPolicyId}.${plan.lpName}`);
-  console.log(`LP to wallet    ${plan.creatorLp} (total ${plan.totalLiquidity}, 10 locked in the pool)`);
+  console.log(`LP to ${funds ? "script " : "wallet "}   ${plan.creatorLp} (total ${plan.totalLiquidity}, 10 locked in the pool)`);
   console.log(`factory input   ${TransactionHash.toHex(factory.utxo.transactionId)}#${factory.utxo.index}`);
   console.log(`                (${factory.head.slice(0, 16)}…, ${factory.tail.slice(0, 16)}…)`);
   console.log(`pool address    ${d.addresses.poolCreation}`);
 
-  const built = await buildCreatePoolTx(wallet, d, refScripts, plan, factory);
+  const built = await buildCreatePoolTx(wallet, d, refScripts, plan, factory, funds);
   const tx = await built.toTransaction();
   console.log(`fee (tx)        ${tx.body.fee} lovelace`);
 
+  if (dryRun) {
+    console.log("\ndry run (--dry-run): not submitted.");
+    return;
+  }
   if (network !== "devnet" && !submitFlag) {
     console.log(`\ndry run: not submitted. Re-run with --submit to create the pool on ${network}.`);
     return;
@@ -133,4 +160,10 @@ async function mintToken() {
 const commands: Record<string, () => Promise<unknown>> = { create, pools, "mint-token": mintToken };
 const run = command ? commands[command] : undefined;
 if (!run) usage();
-await run();
+try {
+  await run();
+} catch (err) {
+  if (!scriptFlag) throw err;
+  console.error((err as Error).message);
+  process.exit(1);
+}

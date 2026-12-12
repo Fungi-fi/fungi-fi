@@ -4,7 +4,7 @@
 // Network: a running devnet (INDEXER_URL set) means devnet, with the deployment
 // deploy.ts wrote; otherwise CARDANO_NETWORK (preprod | mainnet) selects
 // Minswap's published deployment in vendor/minswap-dex-v2/deployed/.
-import { createProviderClient, loadEnv } from "../src/node.js";
+import { createProviderClient, forecastHorizonMs, loadEnv } from "../src/node.js";
 import type { Asset } from "./data.js";
 import { loadNetwork, type LoadedNetwork, type MinswapNetwork, type OutRef } from "./network.js";
 import { ADA } from "./pool.js";
@@ -94,6 +94,8 @@ export async function setupMinswap(usage: Usage) {
     loaded,
     d: loaded.deployment,
     networkId: network === "mainnet" ? 1 : 0,
+    /** How far ahead a validity bound may reach (a batch's upper bound is capped below it). */
+    horizonMs: await forecastHorizonMs(env),
     read,
     walletFor: (account: number) => read.withSeed({ mnemonic: env.mnemonic, accountIndex: account }),
   };

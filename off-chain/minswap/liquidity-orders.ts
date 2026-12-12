@@ -40,6 +40,19 @@
 // (default 2000000)] [--output-ada LOVELACE (default 2000000)] [--killable]
 // [--expires-in MINUTES [--max-tip LOVELACE (default 0)]] [--account N] [--submit]
 //
+// A script as the owner (spec/minswap-script-owner.md): --script makes
+// fungi-fi's txValidator (blueprint/plutus.json) the owner of swap, deposit,
+// withdraw, zap-out, orders, cancel, cancel-expired and position. The order is
+// funded from the script's UTxOs, cancellable by the script (OAMSpendScript)
+// and pays back to the script; the fungi-fi protocol wallet (account 4) builds,
+// signs and pays the fee (no --account). --receiver-datum none|hash|inline (default none) is
+// the datum the script receives its results with (the datum is Constr 0 [],
+// or --datum-cbor HEX); hash and inline datums are recorded in
+// minswap/deployed/<network>/datums.json, where batch and cancel-expired find
+// the full datum for an InlineDatum receiver. See also script-wallet.ts.
+//
+// --dry-run builds and prints without submitting, on any network.
+//
 // On Minswap V2 a swap, deposit, withdraw or zap-out is an order: the wallet locks funds at
 // the order script and a batcher fills it against the pool. On preprod and
 // mainnet nothing is submitted without --submit (a dry run prints the plan);
@@ -87,6 +100,20 @@ import {
   protocolFeeBalance,
 } from "./fees.js";
 import { fetchReferenceScripts, type OutRef } from "./network.js";
+import {
+  DATUM_MODES,
+  datumStorePath,
+  DEFAULT_RECEIVER_DATUM,
+  extraOrderDatum,
+  loadDatumStore,
+  loadTxValidator,
+  protocolAccount,
+  recordDatums,
+  scriptOwner,
+  storeResolver,
+  type DatumMode,
+  type ScriptOwner,
+} from "./script-owner.js";
 import { FEE_DENOMINATOR, lpAssetName, sortPair, unitOf } from "./pool.js";
 import {
   batchValidity,
@@ -94,12 +121,14 @@ import {
   buildCancelExpiredOrdersTx,
   buildCancelOrdersTx,
   buildOrderTx,
+  cancellableBy,
   decodeOrders,
   findGlobalSetting,
   findPool,
   orderAddressFor,
   walletKeyHash,
   type OrderUtxo,
+  type OwnerFunds,
 } from "./txs.js";
 
 // ---------- arguments ----------
@@ -119,6 +148,10 @@ const maxTipArg = flag("max-tip");
 const volFeeArg = flag("vol-fee");
 const saveArg = flag("save");
 const sinceArg = flag("since");
+const scriptFlag = has("script");
+const receiverDatumArg = flag("receiver-datum");
+const datumCborArg = flag("datum-cbor");
+const dryRun = has("dry-run");
 const [command, ...rest] = argv;
 
 function usage(msg?: string): never {
@@ -137,6 +170,7 @@ function usage(msg?: string): never {
       "       npx tsx minswap/liquidity-orders.ts batch <assetX> <assetY> [<txHash#index>...] [--vol-fee N] [--account N] [--submit]",
       "order options: [--slippage PCT] [--max-batcher-fee LOVELACE] [--output-ada LOVELACE] [--killable]",
       "               [--expires-in MINUTES [--max-tip LOVELACE]] [--account N] [--submit]",
+      "               [--script [--receiver-datum none|hash|inline] [--datum-cbor HEX]] [--dry-run]",
       "assets: ada, or <policyId>.<tokenNameHex>; amounts in the smallest unit",
     ].join("\n"),
   );
@@ -176,12 +210,55 @@ function orderExpiry(): OrderExpiry | undefined {
 
 const fmtTime = (ms: bigint) => new Date(Number(ms)).toISOString();
 
+const SCRIPT_COMMANDS = ["position", "swap", "deposit", "withdraw", "zap-out", "orders", "cancel", "cancel-expired"];
+if (scriptFlag && !SCRIPT_COMMANDS.includes(command!)) usage(`--script applies to ${SCRIPT_COMMANDS.join(", ")}`);
+if (!scriptFlag && (receiverDatumArg !== undefined || datumCborArg !== undefined)) {
+  usage("--receiver-datum and --datum-cbor apply with --script (a key receiver's datum is never checked)");
+}
+const receiverMode = (receiverDatumArg ?? "none") as DatumMode;
+if (!DATUM_MODES.includes(receiverMode)) usage(`bad --receiver-datum "${receiverDatumArg}": none, hash or inline`);
+if (datumCborArg !== undefined && receiverMode === "none") usage("--datum-cbor needs --receiver-datum hash or inline");
+let receiverDatum: Data.Data = DEFAULT_RECEIVER_DATUM;
+if (datumCborArg !== undefined) {
+  try {
+    receiverDatum = Data.fromCBORHex(datumCborArg);
+  } catch {
+    usage(`bad --datum-cbor "${datumCborArg}": not Plutus data CBOR`);
+  }
+}
+
 // ---------- setup ----------
 
-const { network, loaded, d, networkId, read, walletFor } = await setupMinswap(usage);
+const { network, loaded, d, networkId, read, walletFor, horizonMs } = await setupMinswap(usage);
 // The devnet's batcher is account 1 (deploy.ts); everything else defaults to 0.
-const account = Number(accountArg ?? (command === "batch" ? "1" : "0"));
+// With --script, the fungi-fi protocol wallet always signs and pays the fees.
+if (scriptFlag && accountArg !== undefined) {
+  usage(`no --account with --script: the fungi-fi protocol wallet (account ${protocolAccount()}) signs and pays the fees`);
+}
+const account = scriptFlag ? protocolAccount() : Number(accountArg ?? (command === "batch" ? "1" : "0"));
 const wallet = walletFor(account);
+
+// The datum store: full datums by hash (script-owner.ts).
+const datumPath = datumStorePath(network);
+const datums = () => storeResolver(loadDatumStore(datumPath));
+
+// With --script, the txValidator owns the funds and `wallet` only signs and pays fees.
+let owner: ScriptOwner | undefined;
+if (scriptFlag) {
+  const v = loadTxValidator();
+  if (!v.ok) {
+    console.error(v.reason);
+    process.exit(1);
+  }
+  owner = scriptOwner(v.script, networkId);
+}
+const ownerFunds = async (): Promise<OwnerFunds> => ({ owner: owner!, utxos: await read.getUtxos(owner!.address), datums: datums() });
+/** The UTxOs of whoever owns the funds: the script, or the wallet. */
+const holderUtxos = () => (owner ? read.getUtxos(owner.address) : wallet.getWalletUtxos());
+async function holderLine() {
+  if (!owner) return `${Address.toBech32(await wallet.address())} (account ${account})`;
+  return `${Address.toBech32(owner.address)} (txValidator script ${owner.hash}; the protocol wallet, account ${account}, signs and pays the fee)`;
+}
 
 const out = (label: string, value: unknown) => console.log(`${label.padEnd(16)}${value}`);
 const ref = (u: UTxO.UTxO) => `${TransactionHash.toHex(u.transactionId)}#${u.index}`;
@@ -199,6 +276,10 @@ async function poolFor(x: Asset, y: Asset) {
 }
 
 async function submit(built: { signAndSubmit: () => Promise<TransactionHash.TransactionHash> }, what: string) {
+  if (dryRun) {
+    console.log(`\ndry run (--dry-run): not submitted.`);
+    return undefined;
+  }
   if (network !== "devnet" && !submitFlag) {
     console.log(`\ndry run: not submitted. Re-run with --submit to ${what} on ${network}.`);
     return undefined;
@@ -248,11 +329,11 @@ async function position() {
   const pool = await poolFor(asset(rest[0]), asset(rest[1]));
   const v = pool.view.datum;
   const lpUnit = unitOf(pool.view.lpAsset);
-  const utxos = await wallet.getWalletUtxos();
+  const utxos = await holderUtxos();
   const lp = utxos.reduce((sum, u) => sum + Assets.getByUnit(u.assets, lpUnit), 0n);
   const pos = lpPosition(v, lp);
   out("network", network);
-  out("wallet", `${Address.toBech32(await wallet.address())} (account ${account})`);
+  out(owner ? "owner" : "wallet", await holderLine());
   out("pool UTxO", ref(pool.utxo));
   out("LP held", `${lp} of ${v.totalLiquidity} (${(pos.share * 100).toFixed(6)}%)`);
   out("worth now", `${fmtAsset(v.assetA)} ${pos.amountA}, ${fmtAsset(v.assetB)} ${pos.amountB} (a Withdraw, before the batcher fee)`);
@@ -292,16 +373,16 @@ async function position() {
 /** The LP amount argument: a number, or `all` of the wallet's LP for this pool. */
 async function lpAmount(lpUnit: string, lpArg: string | undefined) {
   if (lpArg !== "all") return amount(lpArg);
-  const utxos = await wallet.getWalletUtxos();
+  const utxos = await holderUtxos();
   const lp = utxos.reduce((s, u) => s + Assets.getByUnit(u.assets, lpUnit), 0n);
-  if (lp === 0n) usage("this wallet holds none of the pool's LP token");
+  if (lp === 0n) usage(`this ${owner ? "script" : "wallet"} holds none of the pool's LP token`);
   return lp;
 }
 
 async function placeOrder(kind: "swap" | "deposit" | "withdraw" | "zap-out") {
   const opts = orderOpts();
   const expiry = orderExpiry();
-  const owner = await wallet.address();
+  const ownerAddress = owner ? owner.address : await wallet.address();
   let pool, step: OrderStep, value: Value, summary: [string, unknown][];
 
   if (kind === "swap") {
@@ -403,7 +484,7 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw" | "zap-out") {
   }
 
   out("network", network);
-  out("wallet", `${Address.toBech32(owner)} (account ${account})`);
+  out(owner ? "owner" : "wallet", await holderLine());
   out("pool", ref(pool.utxo));
   for (const [k, v] of summary) out(k, v);
   out("max batcher fee", `${opts.maxBatcherFee} lovelace`);
@@ -414,15 +495,24 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw" | "zap-out") {
       ? `${fmtTime(expiry.time)}; after that no batch fills it and anyone may return it (tip up to ${expiry.maxTip} lovelace)`
       : "never",
   );
-  out("order address", Address.toBech32(orderAddressFor(d, owner)));
+  out("order address", Address.toBech32(orderAddressFor(d, ownerAddress)));
 
-  const built = await buildOrderTx(wallet, d, {
-    lpAsset: pool.view.lpAsset,
-    step,
-    maxBatcherFee: opts.maxBatcherFee,
-    value,
-    expiry,
-  });
+  let funds;
+  if (owner) {
+    const extra = extraOrderDatum(receiverMode, receiverDatum);
+    out("canceller", `the script (OAMSpendScript ${owner.hash})`);
+    out("receiver datum", extra.type === "NoDatum" ? "none" : `${extra.type} ${extra.hash} (${Data.toCBORHex(receiverDatum)})`);
+    // A batcher or canceller needs the full datum for an InlineDatum receiver, and the
+    // script needs it to spend a datum-hash output: record it before the order exists.
+    if (extra.type !== "NoDatum") recordDatums(datumPath, [receiverDatum]);
+    funds = { ...(await ownerFunds()), receiverDatum: extra };
+  }
+  const built = await buildOrderTx(
+    wallet,
+    d,
+    { lpAsset: pool.view.lpAsset, step, maxBatcherFee: opts.maxBatcherFee, value, expiry },
+    funds,
+  );
   const tx = await built.toTransaction();
   out("fee (tx)", `${tx.body.fee} lovelace`);
   const hash = await submit(built, `place the ${kind} order`);
@@ -433,12 +523,15 @@ async function placeOrder(kind: "swap" | "deposit" | "withdraw" | "zap-out") {
   }
 }
 
-/** The wallet's orders: at its own order address, cancellable by its key. */
+/** The owner's orders: at its own order address, cancellable by its key (or, with --script, by the script). */
 async function myOrders(): Promise<OrderUtxo[]> {
-  const owner = await wallet.address();
-  const me = KeyHash.toHex(walletKeyHash(owner));
-  const utxos = await read.getUtxos(orderAddressFor(d, owner));
-  return decodeOrders(d, utxos).filter((o) => o.datum.canceller.type === "Signature" && o.datum.canceller.hash === me);
+  if (owner) {
+    const utxos = await read.getUtxos(orderAddressFor(d, owner.address));
+    return decodeOrders(d, utxos).filter((o) => cancellableBy(o, { type: "SpendScript", hash: owner!.hash }));
+  }
+  const me = await wallet.address();
+  const utxos = await read.getUtxos(orderAddressFor(d, me));
+  return decodeOrders(d, utxos).filter((o) => cancellableBy(o, { type: "Signature", hash: KeyHash.toHex(walletKeyHash(me)) }));
 }
 
 function describe(o: OrderUtxo) {
@@ -466,7 +559,7 @@ function describe(o: OrderUtxo) {
 
 async function listOrders() {
   const orders = await myOrders();
-  console.log(`${orders.length} pending order(s) for account ${account} on ${network}`);
+  console.log(`${orders.length} pending order(s) for ${owner ? `script ${owner.hash}` : `account ${account}`} on ${network}`);
   for (const o of orders) console.log(`  ${describe(o)}`);
 }
 
@@ -496,7 +589,7 @@ async function cancel() {
   const orders = await fetchOrders(rest.map((s) => parseOutRefArg(s, usage)));
   const refScripts = await fetchReferenceScripts(read, loaded, ["order"] as const);
   for (const o of orders) console.log(`cancel  ${describe(o)}`);
-  const built = await buildCancelOrdersTx(wallet, refScripts, orders);
+  const built = await buildCancelOrdersTx(wallet, refScripts, orders, owner ? await ownerFunds() : undefined);
   const tx = await built.toTransaction();
   out("fee (tx)", `${tx.body.fee} lovelace`);
   await submit(built, "cancel these orders");
@@ -509,11 +602,11 @@ async function cancelExpired() {
       ? await fetchOrders(rest.map((s) => parseOutRefArg(s, usage)))
       : (await myOrders()).filter((o) => o.datum.expiry && !isLive(o.datum, now));
   if (orders.length === 0) {
-    console.log(`no expired orders for account ${account} on ${network}`);
+    console.log(`no expired orders for ${owner ? `script ${owner.hash}` : `account ${account}`} on ${network}`);
     return;
   }
   const refScripts = await fetchReferenceScripts(read, loaded, ["order", "expiredOrderCancel"] as const);
-  const { built, refunds } = await buildCancelExpiredOrdersTx(wallet, d, { refScripts, networkId, now }, orders);
+  const { built, refunds } = await buildCancelExpiredOrdersTx(wallet, d, { refScripts, networkId, now, datums: datums() }, orders);
   for (const r of refunds) console.log(`return  ${describe(r.order)}  tip ${r.tip}`);
   const tx = await built.toTransaction();
   out("fee (tx)", `${tx.body.fee} lovelace`);
@@ -532,7 +625,7 @@ async function batch() {
     // Needs an indexer that answers credential queries; otherwise name the orders.
     const utxos = await read.getUtxos(ScriptHash.fromHex(d.hashes.orderHash)).catch(() => []);
     // Skip orders that will have expired by the batch's time (they can only be cancelled).
-    const { from, to } = batchValidity(BigInt(Date.now()));
+    const { from, to } = batchValidity(BigInt(Date.now()), horizonMs);
     const batchTime = batchTimeApproximation(from, to);
     orders = decodeOrders(d, utxos)
       .filter((o) => unitOf(o.datum.lpAsset) === lpUnit)
@@ -570,7 +663,7 @@ async function batch() {
   const { built, plan } = await buildBatchTx(
     wallet,
     d,
-    { refScripts, globalSetting: gs.utxo, batcherIndex, networkId, volFee },
+    { refScripts, globalSetting: gs.utxo, batcherIndex, networkId, volFee, datums: datums(), horizonMs },
     pool,
     orders,
   );
@@ -598,4 +691,11 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<unknown>> = {
   "cancel-expired": cancelExpired,
   batch,
 };
-await run[command as (typeof COMMANDS)[number]]();
+try {
+  await run[command as (typeof COMMANDS)[number]]();
+} catch (err) {
+  // With --script, the usual failure is the script's funds: say so without a stack trace.
+  if (!owner) throw err;
+  console.error((err as Error).message);
+  process.exit(1);
+}

@@ -4,13 +4,13 @@
 // The datum form Constr 0 [[expired_time, max_tip]] is the one the deployed
 // expired-order-cancel and order scripts accepted when run with aiken's UPLC
 // evaluator; Constr 0 [expired_time, max_tip] failed both (spec/minswap-order-expiry.md).
-import { Address, Assets, CBOR, Data, ScriptHash, TransactionHash, UTxO } from "@evolution-sdk/evolution";
+import { Address, Assets, CBOR, Data, DatumHash, ScriptHash, TransactionHash, UTxO } from "@evolution-sdk/evolution";
 import { describe, expect, it } from "vitest";
 
 import { decodeOrderDatum, orderDatum, OrderRedeemer, type OrderDatum } from "./data.js";
 import { applyOrders, batchTimeApproximation, isLive, viewPool, type Value } from "./liquidity.js";
 import { ADA, planPool, unitOf } from "./pool.js";
-import { planExpiredRefunds, toAssets, type OrderUtxo } from "./txs.js";
+import { batchValidity, planExpiredRefunds, toAssets, type OrderUtxo } from "./txs.js";
 
 const AUTHEN = "cc".repeat(28);
 const TOKEN = { policyId: "aa".repeat(28), tokenName: "01" };
@@ -112,7 +112,7 @@ describe("returning expired orders", () => {
     expect(Assets.getByUnit(toAssets(refunds[0]!.value), "lovelace")).toBe(14_000_000n);
   });
 
-  it("refuses an order without an expiry, one not yet expired, and one refunding with a datum", () => {
+  it("refuses an order without an expiry and one not yet expired", () => {
     const none = orderUtxo("aa".repeat(32), 0n, order(lpAsset), swapValue);
     expect(() => planExpiredRefunds([none], now)).toThrow(/no expiry/);
     // the lower bound may round down a slot: the expiry must be over a second before `from`
@@ -120,8 +120,43 @@ describe("returning expired orders", () => {
     expect(() => planExpiredRefunds([edge], now)).toThrow(/not yet expired/);
     const ok = orderUtxo("aa".repeat(32), 0n, order(lpAsset, { time: now - 2_001n, maxTip: 0n }), swapValue);
     expect(planExpiredRefunds([ok], now).refunds).toHaveLength(1);
-    const withDatum = orderUtxo("aa".repeat(32), 0n, { ...order(lpAsset, { time: 10n, maxTip: 0n }), refundReceiverDatum: { type: "DatumHash", hash: "ee".repeat(32) } }, swapValue);
-    expect(() => planExpiredRefunds([withDatum], now)).toThrow(/datum/);
     expect(() => planExpiredRefunds([], now)).toThrow(/no orders/);
+  });
+
+  it("attaches a script refund receiver's datum, as validate_cancel_expired_orders requires", () => {
+    const SCRIPT = { payment: { type: "Script" as const, hash: "33".repeat(28) }, stake: undefined };
+    const datum = Data.constr(0n, [Data.bytearray("fe")]);
+    const hash = DatumHash.toHex(Data.toDatumHash(datum));
+    const withRefund = (refundReceiver: typeof OWNER | typeof SCRIPT, refundReceiverDatum: OrderDatum["refundReceiverDatum"]) =>
+      orderUtxo("aa".repeat(32), 0n, { ...order(lpAsset, { time: 10n, maxTip: 0n }), refundReceiver, refundReceiverDatum }, swapValue);
+
+    // a key receiver's datum is never checked: none is attached
+    expect(planExpiredRefunds([withRefund(OWNER, { type: "DatumHash", hash })], now).refunds[0]!.datum).toBeUndefined();
+    // script receivers: NoDatum → none, DatumHash → that hash, InlineDatum → the full datum
+    expect(planExpiredRefunds([withRefund(SCRIPT, { type: "NoDatum" })], now).refunds[0]!.datum).toBeUndefined();
+    const byHash = planExpiredRefunds([withRefund(SCRIPT, { type: "DatumHash", hash })], now).refunds[0]!.datum;
+    expect(byHash?._tag === "DatumHash" && DatumHash.toHex(byHash)).toBe(hash);
+    const inline = withRefund(SCRIPT, { type: "InlineDatum", hash });
+    const resolved = planExpiredRefunds([inline], now, (h) => (h === hash ? datum : undefined)).refunds[0]!.datum;
+    expect(resolved?._tag === "InlineDatum" && Data.toCBORHex(resolved.data)).toBe(Data.toCBORHex(datum));
+    // an inline datum known only by its hash can't be attached
+    expect(() => planExpiredRefunds([inline], now)).toThrow(/inline datum .* is unknown/);
+  });
+});
+
+describe("the batch's validity range", () => {
+  const now = 1_000_000_000n;
+
+  it("is mainnet's 540 s from now − 20 s when the horizon is far (mainnet, preprod: 36 h)", () => {
+    expect(batchValidity(now)).toEqual({ from: now - 20_000n, to: now + 520_000n });
+    expect(batchValidity(now, 129_600_000n)).toEqual({ from: now - 20_000n, to: now + 520_000n });
+  });
+
+  it("ends 30 s inside a short forecast horizon (the devnet's 300 s)", () => {
+    const { from, to } = batchValidity(now, 300_000n);
+    expect(from).toBe(now - 20_000n);
+    expect(to).toBe(now + 270_000n);
+    expect(batchTimeApproximation(from, to)).toBe(now + 125_000n);
+    expect(() => batchValidity(now, 10_000n)).toThrow(/horizon/); // no room left after the margin
   });
 });

@@ -14,6 +14,11 @@
 //                             spec/minswap-create-pool.md)
 //   buildOrderTx              place a swap, deposit or withdraw order (any wallet)
 //   buildCancelOrdersTx       cancel the wallet's own orders
+//
+// buildCreatePoolTx, buildOrderTx and buildCancelOrdersTx also take an
+// optional OwnerFunds: a script (script-owner.ts) owns the funds and the key
+// wallet only builds, signs and pays the fee (spec/minswap-script-owner.md).
+// The batch and expired-order cancel attach the datum a script receiver needs.
 //   buildBatchTx              apply orders to a pool (whitelisted batcher only)
 //                             (spec 3.4.3, 3.4.4 and spec/minswap-liquidity.md)
 //   buildUpdatePoolFeeTx,     a pool's fee admin, each signed by its GlobalSetting
@@ -28,12 +33,17 @@ import {
   InlineDatum,
   KeyHash,
   NativeScripts,
+  Redeemers,
+  ScriptDataHash,
   ScriptHash,
   Transaction,
   TransactionBody,
   TransactionHash,
+  TransactionWitnessSet,
+  TxOut,
   type UTxO,
 } from "@evolution-sdk/evolution";
+import * as CostModel from "@evolution-sdk/evolution/CostModel";
 
 import {
   AuthenRedeemer,
@@ -54,6 +64,7 @@ import {
   PoolRedeemer,
   type Asset,
   type CredentialHash,
+  type ExtraOrderDatum,
   type GlobalSetting,
   type OrderDatum,
   type OrderExpiry,
@@ -79,6 +90,16 @@ import {
   type Value,
 } from "./liquidity.js";
 import { factoryCovers, isAda, MAX_INT64, type PoolPlan } from "./pool.js";
+import {
+  addValues,
+  datumHashHex,
+  OWNER_SPEND_REDEEMER,
+  receiverOutputDatum,
+  selectOwnerUtxos,
+  spendDatum,
+  type DatumResolver,
+  type ScriptOwner,
+} from "./script-owner.js";
 import type { MinswapDeployment, ScriptName } from "./scripts.js";
 
 /** Lovelace locked in the factory and global-setting outputs (topped up to min-UTxO if short). */
@@ -87,6 +108,158 @@ export const INIT_OUTPUT_LOVELACE = 5_000_000n;
 type Unit = { policyId: string; tokenName: string };
 const single = (lovelace: bigint, a: Unit) =>
   Assets.addByHex(Assets.fromLovelace(lovelace), a.policyId, a.tokenName, 1n);
+
+// ---------------------------------------------------------------------------
+// 0. A script as the owner of a transaction's funds (spec/minswap-script-owner.md)
+// ---------------------------------------------------------------------------
+
+/** What the CLIs use of a built transaction, whether the SDK's or patched here. */
+export type BuiltTx = {
+  toTransaction(): Promise<Transaction.Transaction>;
+  signAndSubmit(): Promise<TransactionHash.TransactionHash>;
+};
+
+/**
+ * A script that owns the funds of a transaction a key wallet builds: the
+ * wallet signs, pays the fee and gives the collateral; the script's UTxOs
+ * pay for the rest and what they don't spend goes back to the script.
+ */
+export type OwnerFunds = {
+  owner: ScriptOwner;
+  /** The script's UTxOs (at owner.address). */
+  utxos: readonly UTxO.UTxO[];
+  /** Full datums by hash: for spending datum-hash UTxOs and for InlineDatum receivers. */
+  datums: DatumResolver;
+};
+
+type TxBuilder = ReturnType<Client.SigningClient["newTx"]>;
+type Evaluator = NonNullable<NonNullable<Parameters<TxBuilder["build"]>[0]>["evaluator"]>;
+
+const canSpend = (funds: OwnerFunds) => (u: UTxO.UTxO) => {
+  const s = spendDatum(u, funds.datums);
+  return !s.needed || s.datum !== undefined;
+};
+
+/**
+ * Spend the script's UTxOs that cover `need` (plus any `always` ones), with
+ * the txValidator attached. Returns the full datums of the spent datum-hash
+ * UTxOs (the ledger wants them in the witness set) and what is left over.
+ */
+function spendFromOwner(tx: TxBuilder, funds: OwnerFunds, need: Value, always: readonly UTxO.UTxO[] = []) {
+  const sel = selectOwnerUtxos(funds.utxos, need, { spendable: canSpend(funds), always });
+  const witnessDatums = sel.selected.flatMap((u) => {
+    const s = spendDatum(u, funds.datums);
+    return s.needed ? [s.datum!] : [];
+  });
+  const next = tx
+    .collectFrom({ inputs: sel.selected, redeemer: OWNER_SPEND_REDEEMER, label: "fungi-fi: txValidator" })
+    .attachScript({ script: funds.owner.script });
+  return { tx: next, ...sel, witnessDatums };
+}
+
+/** `value` back to the script (no datum), unless it is empty. */
+const payBackToOwner = (tx: TxBuilder, funds: OwnerFunds, value: Value) =>
+  Object.values(value).some((q) => q > 0n)
+    ? tx.payToAddress({ address: funds.owner.address, assets: toAssets(value), autoMinUtxo: true })
+    : tx;
+
+const withPlutusData = (tx: Transaction.Transaction, datums: readonly Data.Data[]) =>
+  new Transaction.Transaction({
+    ...tx,
+    witnessSet: new TransactionWitnessSet.TransactionWitnessSet({
+      ...tx.witnessSet,
+      plutusData: [...(tx.witnessSet.plutusData ?? []), ...datums],
+    }),
+  });
+
+/**
+ * Add the full datums of spent datum-hash UTxOs to a built transaction.
+ * Evolution SDK 0.5.19 leaves them out (txBuilder.js: "datum resolution not
+ * yet implemented"), and the ledger refuses the transaction without them
+ * (MissingRequiredDatums). Adding them changes the script data hash, which is
+ * recomputed with the same cost models (found by reproducing the SDK's hash),
+ * and the size, so the fee goes up by the extra bytes and the change output
+ * (the wallet's, last) pays it.
+ */
+export async function addWitnessDatums(
+  client: Client.SigningClient,
+  tx: Transaction.Transaction,
+  datums: readonly Data.Data[],
+): Promise<Transaction.Transaction> {
+  const pp = await client.getProtocolParameters();
+  const redeemers = tx.witnessSet.redeemers;
+  const original = tx.body.scriptDataHash;
+  if (!redeemers || !original) throw new Error("addWitnessDatums: the transaction runs no script");
+  const costs = (lang: keyof typeof pp.costModels, on: boolean) =>
+    new CostModel.CostModel({ costs: on ? Object.values(pp.costModels[lang]).map((v) => BigInt(v)) : [] });
+  let models: CostModel.CostModels | undefined;
+  for (let mask = 0; mask < 8 && !models; mask++) {
+    const m = new CostModel.CostModels({
+      PlutusV1: costs("PlutusV1", (mask & 1) !== 0),
+      PlutusV2: costs("PlutusV2", (mask & 2) !== 0),
+      PlutusV3: costs("PlutusV3", (mask & 4) !== 0),
+    });
+    if (ScriptDataHash.toHex(Redeemers.toScriptDataHash(redeemers, m)) === ScriptDataHash.toHex(original)) models = m;
+  }
+  if (!models) throw new Error("addWitnessDatums: could not reproduce the transaction's script data hash");
+
+  const withData = withPlutusData(tx, datums);
+  const scriptDataHash = Redeemers.toScriptDataHash(redeemers, models, withData.witnessSet.plutusData);
+  const grown = Transaction.toCBORBytes(withData).length - Transaction.toCBORBytes(tx).length;
+  // 16 bytes' margin: the fee and change fields can each grow a byte or two.
+  const extra = BigInt(pp.minFeeA) * BigInt(grown + 16);
+
+  const outputs = [...tx.body.outputs];
+  const change = outputs[outputs.length - 1];
+  if (!change) throw new Error("addWitnessDatums: no change output to pay the extra fee from");
+  outputs[outputs.length - 1] = new TxOut.TransactionOutput({ ...change, assets: Assets.subtractLovelace(change.assets, extra) });
+  return new Transaction.Transaction({
+    ...withData,
+    body: new TransactionBody.TransactionBody({
+      ...tx.body,
+      outputs: outputs as unknown as typeof tx.body.outputs,
+      fee: tx.body.fee + extra,
+      scriptDataHash,
+    }),
+  });
+}
+
+/**
+ * Build, adding the witness datums when there are any: the provider's
+ * evaluator gets them too (it runs the scripts on the transaction as given).
+ */
+async function buildWithDatums(client: Client.SigningClient, tx: TxBuilder, datums: readonly Data.Data[]): Promise<BuiltTx> {
+  const unique = [...new Map(datums.map((d) => [datumHashHex(d), d])).values()];
+  if (unique.length === 0) return tx.build();
+  const evaluator = {
+    evaluate: (t: Transaction.Transaction, additional: readonly UTxO.UTxO[] | undefined) =>
+      client.effect.evaluateTx(withPlutusData(t, unique), additional ? [...additional] : undefined),
+  } as unknown as Evaluator;
+  const built = await tx.build({ evaluator });
+  const patched = await addWitnessDatums(client, await built.toTransaction(), unique);
+  return { toTransaction: async () => patched, signAndSubmit: () => signAndSubmitTx(client, patched) };
+}
+
+/**
+ * Give the script funds from the wallet (the protocol wallet): one output at
+ * the script's address holding `value`, with no datum. The txValidator is
+ * PlutusV3, so it can spend a UTxO without a datum.
+ */
+export async function buildFundOwnerTx(client: Client.SigningClient, owner: ScriptOwner, value: Value): Promise<BuiltTx> {
+  return client.newTx().payToAddress({ address: owner.address, assets: toAssets(value), autoMinUtxo: true }).build();
+}
+
+/**
+ * Return everything the script can spend here to the wallet (as change): every
+ * UTxO with no datum or an inline datum, and every datum-hash UTxO whose datum
+ * is known. The txValidator approves each.
+ */
+export async function buildOwnerSweepTx(client: Client.SigningClient, funds: OwnerFunds): Promise<BuiltTx> {
+  const spendable = funds.utxos.filter(canSpend(funds));
+  if (spendable.length === 0) throw new Error(`script ${funds.owner.hash} holds nothing spendable here`);
+  const spent = spendFromOwner(client.newTx(), funds, {}, spendable);
+  return buildWithDatums(client, spent.tx, spent.witnessDatums);
+}
 
 // ---------------------------------------------------------------------------
 // 1. DEX initialisation
@@ -318,6 +491,11 @@ export function selectFactory(factories: readonly FactoryUtxo[], lpName: string)
  *                                 MAX_INT64 - (total_liquidity - 10) LP;
  *                                 inline PoolDatum
  *             change              to the wallet, carrying total_liquidity - 10 LP
+ *
+ * With `funds`, a script owns the pool: its UTxOs pay the pool's value
+ * (reserves and 4.5 ADA) and the creator's LP goes to the script in an
+ * output of its own (the factory doesn't constrain where it goes); the
+ * wallet pays the fee and the new factory output's ADA.
  */
 export async function buildCreatePoolTx(
   client: Client.SigningClient,
@@ -325,7 +503,8 @@ export async function buildCreatePoolTx(
   refScripts: { authen: UTxO.UTxO; factory: UTxO.UTxO },
   plan: PoolPlan,
   factory: FactoryUtxo,
-) {
+  funds?: OwnerFunds,
+): Promise<BuiltTx> {
   const policy = d.hashes.authenPolicyId;
   const { factory: msf, poolAuthen: msp } = d.assets;
 
@@ -355,7 +534,7 @@ export async function buildCreatePoolTx(
     autoMinUtxo: true,
   });
 
-  return client
+  let tx = client
     .newTx()
     .readFrom({ referenceInputs: [refScripts.authen, refScripts.factory] })
     .collectFrom({
@@ -375,8 +554,18 @@ export async function buildCreatePoolTx(
       assets: poolValue,
       datum: new InlineDatum.InlineDatum({ data: poolDatum(plan.datum) }),
       autoMinUtxo: false,
-    })
-    .build();
+    });
+  if (!funds) return tx.build();
+
+  // The pool's value less what the transaction mints into it.
+  const need: Value = addValues(
+    { lovelace: plan.poolLovelace },
+    isAda(plan.assetA) ? {} : { [plan.assetA.policyId + plan.assetA.tokenName]: plan.amountA },
+    { [plan.assetB.policyId + plan.assetB.tokenName]: plan.amountB },
+  );
+  const spent = spendFromOwner(tx, funds, need);
+  tx = payBackToOwner(spent.tx, funds, addValues(spent.leftover, { [policy + plan.lpName]: plan.creatorLp }));
+  return buildWithDatums(client, tx, spent.witnessDatums);
 }
 
 // ---------------------------------------------------------------------------
@@ -535,50 +724,104 @@ export function decodeOrders(d: MinswapDeployment, utxos: readonly UTxO.UTxO[]):
  *                 input, the deposit or the LP, plus max batcher fee, plus ADA
  *                 to carry the result
  *          change back to the wallet
+ *
+ * With `funds` the script is the owner: the order's value comes from the
+ * script's UTxOs (the rest goes back to the script, after the order), the
+ * canceller is OAMSpendScript(script hash) and both receivers are the
+ * script's address with `receiverDatum`. No Minswap script runs here, so
+ * nothing checks these choices on chain until fungi-fi's own validator does.
  */
 export async function buildOrderTx(
   client: Client.SigningClient,
   d: MinswapDeployment,
   order: { lpAsset: Asset; step: OrderStep; maxBatcherFee: bigint; value: Value; expiry?: OrderExpiry },
-) {
+  funds?: OwnerFunds & { receiverDatum: ExtraOrderDatum },
+): Promise<BuiltTx> {
   if (order.expiry && order.expiry.maxTip > (order.value.lovelace ?? 0n)) {
     throw new Error(`max tip ${order.expiry.maxTip} is more than the ${order.value.lovelace ?? 0n} lovelace the order holds`);
   }
-  const owner = await client.address();
+  const owner = funds ? funds.owner.address : await client.address();
   const me = plutusAddressOf(owner);
+  const receiverDatum: ExtraOrderDatum = funds?.receiverDatum ?? { type: "NoDatum" };
   const datum: OrderDatum = {
-    canceller: { type: "Signature", hash: KeyHash.toHex(walletKeyHash(owner)) },
+    canceller: funds
+      ? { type: "SpendScript", hash: funds.owner.hash }
+      : { type: "Signature", hash: KeyHash.toHex(walletKeyHash(owner)) },
     refundReceiver: me,
-    refundReceiverDatum: { type: "NoDatum" },
+    refundReceiverDatum: receiverDatum,
     successReceiver: me,
-    successReceiverDatum: { type: "NoDatum" },
+    successReceiverDatum: receiverDatum,
     lpAsset: order.lpAsset,
     step: order.step,
     maxBatcherFee: order.maxBatcherFee,
     expiry: order.expiry,
   };
-  return client
-    .newTx()
-    .payToAddress({
-      address: orderAddressFor(d, owner),
-      assets: toAssets(order.value),
-      datum: new InlineDatum.InlineDatum({ data: orderDatum(datum) }),
-      autoMinUtxo: true,
-    })
-    .build();
+  let tx = client.newTx();
+  let witnessDatums: Data.Data[] = [];
+  let leftover: Value = {};
+  if (funds) ({ tx, leftover, witnessDatums } = spendFromOwner(tx, funds, order.value));
+  // The order is the first output.
+  tx = tx.payToAddress({
+    address: orderAddressFor(d, owner),
+    assets: toAssets(order.value),
+    datum: new InlineDatum.InlineDatum({ data: orderDatum(datum) }),
+    autoMinUtxo: true,
+  });
+  if (funds) tx = payBackToOwner(tx, funds, leftover);
+  return buildWithDatums(client, tx, witnessDatums);
 }
+
+/** Whether `funds`' script (or else this wallet's key) may cancel the order. */
+export const cancellableBy = (o: OrderUtxo, canceller: { type: "Signature" | "SpendScript"; hash: string }) =>
+  o.datum.canceller.type === canceller.type && o.datum.canceller.hash === canceller.hash;
 
 /**
  * Cancel the wallet's own orders (redeemer CancelOrderByOwner). The order
  * validator only checks the canceller: for an OAMSignature canceller, that
  * the transaction is signed by that key. The funds return as change.
+ *
+ * With `funds`, the orders' canceller is OAMSpendScript(script hash): the
+ * validator wants an input from that script, so one of the script's UTxOs is
+ * spent too, and it and the orders' funds go back to the script in one
+ * output. No signature is needed for the orders (the wallet signs only for
+ * its fee input).
  */
 export async function buildCancelOrdersTx(
   client: Client.SigningClient,
   refScripts: { order: UTxO.UTxO },
   orders: readonly OrderUtxo[],
-) {
+  funds?: OwnerFunds,
+): Promise<BuiltTx> {
   if (orders.length === 0) throw new Error("no orders to cancel");
+  if (funds) {
+    for (const o of orders) {
+      if (!cancellableBy(o, { type: "SpendScript", hash: funds.owner.hash })) {
+        throw new Error(`order ${TransactionHash.toHex(o.utxo.transactionId)}#${o.utxo.index} is not cancellable by script ${funds.owner.hash}`);
+      }
+    }
+    // The cheapest authorising input: a spendable UTxO, preferring no datum hash, then the least ADA.
+    const auth = funds.utxos
+      .filter(canSpend(funds))
+      .sort((x, y) => {
+        const hx = x.datumOption?._tag === "DatumHash" ? 1 : 0;
+        const hy = y.datumOption?._tag === "DatumHash" ? 1 : 0;
+        if (hx !== hy) return hx - hy;
+        const [ax, ay] = [Assets.getByUnit(x.assets, "lovelace"), Assets.getByUnit(y.assets, "lovelace")];
+        return ax < ay ? -1 : ax > ay ? 1 : 0;
+      })[0];
+    if (!auth) throw new Error(`script ${funds.owner.hash} holds no spendable UTxO to authorise the cancel: fund it first`);
+    let tx = client
+      .newTx()
+      .readFrom({ referenceInputs: [refScripts.order] })
+      .collectFrom({
+        inputs: orders.map((o) => o.utxo),
+        redeemer: OrderRedeemer.CancelOrderByOwner(),
+        label: "order: CancelOrderByOwner",
+      });
+    const spent = spendFromOwner(tx, funds, {}, [auth]);
+    tx = payBackToOwner(spent.tx, funds, addValues(spent.total, ...orders.map((o) => fromAssets(o.utxo.assets))));
+    return buildWithDatums(client, tx, spent.witnessDatums);
+  }
   const me = KeyHash.toHex(walletKeyHash(await client.address()));
   for (const o of orders) {
     if (o.datum.canceller.type !== "Signature" || o.datum.canceller.hash !== me) {
@@ -602,8 +845,11 @@ export async function buildCancelOrdersTx(
  * then index), which is the order validate_cancel_expired_orders pairs inputs
  * with outputs. Each refund keeps every token and gives up at most the
  * order's max tip in lovelace. `from` is the validity lower bound to use.
+ * A script refund receiver gets the datum the order names
+ * (validate_cancel_expired_orders: "If sender is script address, the output
+ * have to attach the defined datum"); an InlineDatum one comes from `datums`.
  */
-export function planExpiredRefunds(orders: readonly OrderUtxo[], now: bigint) {
+export function planExpiredRefunds(orders: readonly OrderUtxo[], now: bigint, datums?: DatumResolver) {
   if (orders.length === 0) throw new Error("no orders to cancel");
   // The ledger turns `from` into the start of its slot, up to a slot (1 s)
   // earlier; the validator wants that start after each order's expiry.
@@ -617,13 +863,16 @@ export function planExpiredRefunds(orders: readonly OrderUtxo[], now: bigint) {
     const e = o.datum.expiry;
     if (!e) throw new Error(`order ${id} has no expiry: only its owner can cancel it`);
     if (!(e.time < from - 1_000n)) throw new Error(`order ${id} expires at ${e.time}: not yet expired`);
-    if (o.datum.refundReceiverDatum.type !== "NoDatum") {
-      throw new Error(`order ${id} refunds with a datum, which this canceller does not attach`);
+    let datum;
+    try {
+      datum = receiverOutputDatum(o.datum.refundReceiver.payment.type === "Script", o.datum.refundReceiverDatum, datums);
+    } catch (err) {
+      throw new Error(`order ${id}: ${(err as Error).message}`);
     }
     const value = fromAssets(o.utxo.assets);
     const lovelace = value.lovelace ?? 0n;
     const tip = e.maxTip < lovelace ? e.maxTip : lovelace;
-    return { order: o, value: { ...value, lovelace: lovelace - tip }, tip };
+    return { order: o, value: { ...value, lovelace: lovelace - tip }, tip, datum };
   });
   return { from, refunds };
 }
@@ -642,15 +891,22 @@ export function planExpiredRefunds(orders: readonly OrderUtxo[], now: bigint) {
  * Validity:   a finite lower bound after every order's expiry
  * Outputs:    first, one per order in ledger input order (sorted by tx hash,
  *             then index): to its refund receiver, with its datum rule, all of
- *             its tokens and at least its lovelace minus max tip; then change
+ *             its tokens and at least its lovelace minus max tip, and for a
+ *             script receiver the order's refund datum; then change
  */
 export async function buildCancelExpiredOrdersTx(
   client: Client.SigningClient,
   d: MinswapDeployment,
-  ctx: { refScripts: { order: UTxO.UTxO; expiredOrderCancel: UTxO.UTxO }; networkId: number; now?: bigint },
+  ctx: {
+    refScripts: { order: UTxO.UTxO; expiredOrderCancel: UTxO.UTxO };
+    networkId: number;
+    now?: bigint;
+    /** Full datums for InlineDatum refund receivers. */
+    datums?: DatumResolver;
+  },
   orders: readonly OrderUtxo[],
 ) {
-  const { from, refunds } = planExpiredRefunds(orders, ctx.now ?? BigInt(Date.now()));
+  const { from, refunds } = planExpiredRefunds(orders, ctx.now ?? BigInt(Date.now()), ctx.datums);
   let tx = client
     .newTx()
     .readFrom({ referenceInputs: [ctx.refScripts.order, ctx.refScripts.expiredOrderCancel] })
@@ -670,6 +926,7 @@ export async function buildCancelExpiredOrdersTx(
     tx = tx.payToAddress({
       address: addressFromPlutus(r.order.datum.refundReceiver, ctx.networkId),
       assets: toAssets(r.value),
+      datum: r.datum,
       // Raising lovelace to the ledger minimum only shrinks the tip, which the validator allows.
       autoMinUtxo: true,
     });
@@ -724,9 +981,24 @@ export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[], currentT
  * block (spec/minswap-lp-fees.md, calibration). We do the same, starting 20 s
  * before `now` so a node clock a little behind ours still accepts it. The
  * midpoint, now + 250 s, is the time the validator checks order expiries against.
+ *
+ * The upper bound must also lie within the chain's forecast horizon (3k/f
+ * slots past the tip), or the node can't evaluate the scripts ("PastHorizon").
+ * That is 36 hours on mainnet and preprod, so it never binds there; on the
+ * devnet (k = 100, f = 1) it is 300 s, so with `horizonMs` the bound is capped
+ * at now + horizon − 30 s: now + 270 s, a 290 s range with midpoint now + 125 s.
  */
 export const BATCH_VALIDITY_MS = 540_000n;
-export const batchValidity = (now: bigint) => ({ from: now - 20_000n, to: now - 20_000n + BATCH_VALIDITY_MS });
+/** Room below the horizon for the node's tip to lag our clock. */
+export const HORIZON_MARGIN_MS = 30_000n;
+export function batchValidity(now: bigint, horizonMs?: bigint) {
+  const from = now - 20_000n;
+  const to = from + BATCH_VALIDITY_MS;
+  if (horizonMs === undefined) return { from, to };
+  const cap = now + horizonMs - HORIZON_MARGIN_MS;
+  if (cap <= from) throw new Error(`the chain's forecast horizon (${horizonMs} ms) is too short for a batch`);
+  return { from, to: to < cap ? to : cap };
+}
 
 /**
  * Apply swap, deposit, withdraw and zap-out orders to one pool (spec 3.4.4, single pool).
@@ -756,13 +1028,17 @@ export async function buildBatchTx(
     networkId: number;
     /** The batch's vol fee; undefined sends None, as Minswap's mainnet batcher does. */
     volFee?: bigint;
+    /** Full datums for InlineDatum receivers (the order holds only the hash). */
+    datums?: DatumResolver;
+    /** The chain's forecast horizon: caps the validity range (batchValidity). */
+    horizonMs?: bigint;
   },
   pool: PoolUtxo,
   orders: readonly OrderUtxo[],
 ) {
   const batcher = walletKeyHash(await client.address());
   const now = BigInt(Date.now());
-  const { from, to } = batchValidity(now);
+  const { from, to } = batchValidity(now, ctx.horizonMs);
   const plan = planBatch(pool, orders, batchTimeApproximation(from, to), ctx.volFee);
 
   let tx = client
@@ -790,12 +1066,17 @@ export async function buildBatchTx(
     const receiver = r.applied.receiver === "success" ? r.order.datum.successReceiver : r.order.datum.refundReceiver;
     const receiverDatum =
       r.applied.receiver === "success" ? r.order.datum.successReceiverDatum : r.order.datum.refundReceiverDatum;
-    if (receiver.payment.type === "Script" && receiverDatum.type !== "NoDatum") {
-      throw new Error("orders paying a script receiver with a datum are not handled by this batcher");
+    let datum;
+    try {
+      // A script receiver gets the order's datum (validate_order_receiver); a key receiver none.
+      datum = receiverOutputDatum(receiver.payment.type === "Script", receiverDatum, ctx.datums);
+    } catch (err) {
+      throw new Error(`order ${TransactionHash.toHex(r.order.utxo.transactionId)}#${r.order.utxo.index}: ${(err as Error).message}`);
     }
     tx = tx.payToAddress({
       address: addressFromPlutus(receiver, ctx.networkId),
       assets: toAssets(r.applied.outputValue),
+      datum,
       autoMinUtxo: false, // the validator checks the value exactly
     });
   }
