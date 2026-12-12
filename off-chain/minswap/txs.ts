@@ -117,6 +117,8 @@ const single = (lovelace: bigint, a: Unit) =>
 export type BuiltTx = {
   toTransaction(): Promise<Transaction.Transaction>;
   signAndSubmit(): Promise<TransactionHash.TransactionHash>;
+  /** The SDK's chaining result (spent and new UTxOs), when the SDK built it unpatched. */
+  chainResult?: () => { consumed: readonly UTxO.UTxO[]; available: readonly UTxO.UTxO[]; txHash: string };
 };
 
 /**
@@ -133,6 +135,8 @@ export type OwnerFunds = {
 };
 
 type TxBuilder = ReturnType<Client.SigningClient["newTx"]>;
+/** Options for the SDK's build, e.g. `availableUtxos` to chain on outputs not yet confirmed. */
+export type BuildOptions = NonNullable<Parameters<TxBuilder["build"]>[0]>;
 type Evaluator = NonNullable<NonNullable<Parameters<TxBuilder["build"]>[0]>["evaluator"]>;
 
 const canSpend = (funds: OwnerFunds) => (u: UTxO.UTxO) => {
@@ -228,14 +232,19 @@ export async function addWitnessDatums(
  * Build, adding the witness datums when there are any: the provider's
  * evaluator gets them too (it runs the scripts on the transaction as given).
  */
-async function buildWithDatums(client: Client.SigningClient, tx: TxBuilder, datums: readonly Data.Data[]): Promise<BuiltTx> {
+async function buildWithDatums(
+  client: Client.SigningClient,
+  tx: TxBuilder,
+  datums: readonly Data.Data[],
+  options?: BuildOptions,
+): Promise<BuiltTx> {
   const unique = [...new Map(datums.map((d) => [datumHashHex(d), d])).values()];
-  if (unique.length === 0) return tx.build();
+  if (unique.length === 0) return tx.build(options);
   const evaluator = {
     evaluate: (t: Transaction.Transaction, additional: readonly UTxO.UTxO[] | undefined) =>
       client.effect.evaluateTx(withPlutusData(t, unique), additional ? [...additional] : undefined),
   } as unknown as Evaluator;
-  const built = await tx.build({ evaluator });
+  const built = await tx.build({ ...options, evaluator });
   const patched = await addWitnessDatums(client, await built.toTransaction(), unique);
   return { toTransaction: async () => patched, signAndSubmit: () => signAndSubmitTx(client, patched) };
 }
@@ -736,6 +745,8 @@ export async function buildOrderTx(
   d: MinswapDeployment,
   order: { lpAsset: Asset; step: OrderStep; maxBatcherFee: bigint; value: Value; expiry?: OrderExpiry },
   funds?: OwnerFunds & { receiverDatum: ExtraOrderDatum },
+  /** Build options; `availableUtxos` chains a wallet's orders without waiting for confirmations. */
+  options?: BuildOptions,
 ): Promise<BuiltTx> {
   if (order.expiry && order.expiry.maxTip > (order.value.lovelace ?? 0n)) {
     throw new Error(`max tip ${order.expiry.maxTip} is more than the ${order.value.lovelace ?? 0n} lovelace the order holds`);
@@ -768,7 +779,7 @@ export async function buildOrderTx(
     autoMinUtxo: true,
   });
   if (funds) tx = payBackToOwner(tx, funds, leftover);
-  return buildWithDatums(client, tx, witnessDatums);
+  return buildWithDatums(client, tx, witnessDatums, options);
 }
 
 /** Whether `funds`' script (or else this wallet's key) may cancel the order. */

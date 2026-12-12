@@ -109,6 +109,16 @@ minswap-liquidity *args: _install
 minswap-user-flow *args: _install
     npx tsx minswap/user-flow.ts {{args}}
 
+# Simulated trading on one devnet pool (spec/devnet-simulation.md): random traders
+# (accounts 5-19) swap, chaining up to --chain orders each, and the batcher
+# (account 1) fills them. Submits on the devnet; run --plan only prints draws.
+#   just minswap-simulate run [--token TKN0] [--minutes 5 | --orders N | --forever] [--rate 20] [--chain 3]
+#                             [--batch-every 2] [--max-per-batch 10] [--cancel-after 5] [--seed S] [--no-anchor] [--plan]
+#   just minswap-simulate start [the run options]      (background service, --forever by default)
+#   just minswap-simulate stop | status | logs [-f]
+minswap-simulate *args: _install
+    npx tsx minswap/simulate.ts {{args}}
+
 # fungi-fi's txValidator (blueprint/plutus.json) as a wallet that trades on Minswap
 # (spec/minswap-script-owner.md). Build the on-chain component first. The fungi-fi
 # protocol wallet (account 4) always funds it (outputs with no datum) and pays its fees.
