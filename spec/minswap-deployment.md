@@ -115,7 +115,7 @@ The devnet global setting:
 | Field | Value |
 |---|---|
 | `batchers` | `[PAMSignature(batcher payment key hash)]` |
-| `pool_fee_updater`, `fee_sharing_taker`, `pool_stake_key_updater`, `pool_dynamic_fee_updater`, `admin` | `PAMSignature(admin payment key hash)` |
+| `pool_fee_updater`, `fee_sharing_taker`, `pool_stake_key_updater`, `pool_dynamic_fee_updater`, `admin` | `PAMSignature(admin payment key hash)`. Mainnet uses separate keys for these, and a script for `admin` ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)); the fee roles take the same `PAMSignature` path |
 
 ### Reference script (×6)
 

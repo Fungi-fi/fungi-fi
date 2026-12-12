@@ -92,7 +92,9 @@ Redeemers: order `ApplyOrder` = Constr 0, `CancelOrderByOwner` = Constr 1,
 `CancelExpiredOrderByAnyone` = Constr 2 (`minswap-order-expiry.md`);
 pool `Batching` = Constr 0; pool batching (a withdrawal redeemer)
 `PoolBatchingRedeemer = Constr 0 [batcher_index, orders_fee: List<Int>,
-input_indexes: ByteArray, pool_input_indexes_opt: None, vol_fees: [None]]`.
+input_indexes: ByteArray, pool_input_indexes_opt: None, vol_fees: [vol]]`,
+where `vol` is `None` unless `batch --vol-fee N` sends `Some(N)`
+([`minswap-lp-fees.md`](minswap-lp-fees.md)).
 
 ## Values computed off chain
 
@@ -166,14 +168,18 @@ Rules the builder meets:
 
 - The batcher is `GlobalSetting.batchers[batcher_index]` and signs.
 - `orders_fee[k]` is in `1..max_batcher_fee` of the k-th order (this
-  batcher takes the full max).
+  batcher takes the full max, as Minswap's mainnet batcher does).
 - **Input indexes.** Every input that is neither the pool nor the batcher's
   is an order, and the ledger sorts inputs by (tx hash, index). The validator
   processes `order_inputs[input_indexes[k]]` as the k-th order, and matches
   it to the k-th output. So `input_indexes[k]` is the ledger position of the
   k-th order, and order outputs come first in the transaction.
-- One pool per batch, so `pool_input_indexes_opt = None` and `vol_fees =
-  [None]` (no dynamic fee; pools are created with it off).
+- One pool per batch, so `pool_input_indexes_opt = None` and `vol_fees` has
+  one entry: `None` by default, as on mainnet, where no pool allows a dynamic
+  fee. Minswap's mainnet batcher also routes 2–3 pools in one batch; fungi-fi
+  doesn't ([`minswap-lp-fees.md`](minswap-lp-fees.md#still-not-like-mainnet)).
+- The validity range is 540 s from `now − 20 s`, the same 9 minutes as
+  Minswap's mainnet batcher ([`minswap-order-expiry.md`](minswap-order-expiry.md)).
 
 ## Invariants
 
@@ -235,6 +241,6 @@ The code is what runs on chain, so this spec follows it:
   deployment's init transaction.
 - The validity range assumes the devnet's slot clock tracks wall time.
 - `max_batcher_fee` 2 ADA and `output_ada` 2 ADA come from Minswap's sample
-  batcher. On mainnet, check what Minswap's batchers currently charge before
-  submitting: too low a maximum and the order waits; any excess over the
-  actual fee comes back with the result.
+  batcher. On 2026-12-11 every sampled mainnet order set a 2 ADA maximum and
+  Minswap's batcher took all of it ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).
+  Too low a maximum and the order waits.

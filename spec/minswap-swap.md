@@ -61,7 +61,9 @@ Ported from `math.ak` and checked against its test vectors (`swap.test.ts`);
   using the **datum** reserves.
 - **Trading fee `f`** (`get_trading_fee_numerator`): the pool's
   `base_fee_{a,b}_numerator` for the paid side, because fungi-fi's batch sends
-  `vol_fees = [None]`. On a pool with `allow_dynamic_fee`, a batcher may send
+  `vol_fees = [None]`, as Minswap's mainnet batcher does and as no mainnet pool
+  allows anything else today ([`minswap-lp-fees.md`](minswap-lp-fees.md)). On
+  a pool with `allow_dynamic_fee`, a batcher may send
   `Some(vol)` with `vol` up to `max_vol_fee_numerator` (200, i.e. 2%), and the
   fee becomes `base + vol`. The quote can't know that, so the CLI warns on such
   pools; slippage must cover it or a non-killable order waits.
@@ -141,5 +143,6 @@ with `validate_swap_exact_in` and `calculate_amount_out`.
   valid, and the step's encoding.
 - The batch-level risks in `minswap-liquidity.md` (0-ADA withdrawal, Plutus V2
   script data hash, devnet slot clock) apply unchanged.
-- On mainnet, check Minswap's current batcher fee, and whether the pool has
-  a dynamic fee, before submitting.
+- The batcher fee (2 ADA, the full maximum) and the absence of dynamic fees
+  were observed on mainnet on 2026-12-11 ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).
+  Re-run `just minswap-calibrate mainnet` before relying on them.

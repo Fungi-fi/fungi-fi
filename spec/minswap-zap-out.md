@@ -63,7 +63,8 @@ Ported from `math.ak` and checked against its test vector (`zap-out.test.ts`);
   A: `out = wA + amount_out(reserve_b − wB, reserve_a − wA, wB, f_b)`. The
   internal swap prices against the reserves left after the withdrawal.
 - **Trading fee `f`**: the base fee of the side swapped in (`f_a` when
-  receiving B), because fungi-fi's batch sends `vol_fees = [None]`. On a pool
+  receiving B), because fungi-fi's batch sends `vol_fees = [None]`, as
+  Minswap's mainnet batcher does ([`minswap-lp-fees.md`](minswap-lp-fees.md)). On a pool
   with `allow_dynamic_fee`, Minswap's batchers may add up to 2%, as for swaps
   ([`minswap-swap.md`](minswap-swap.md)); the CLI warns on such pools.
 - **Minimum receive**: `floor(out · (10000 − bps) / 10000)`, at least 1 (the
@@ -150,5 +151,6 @@ The code is what runs on chain, so this spec follows it:
   valid, and the step's encoding.
 - The batch-level risks in `minswap-liquidity.md` (0-ADA withdrawal, Plutus V2
   script data hash, devnet slot clock) apply unchanged.
-- On mainnet, check Minswap's current batcher fee, and whether the pool has a
-  dynamic fee, before submitting.
+- The batcher fee (2 ADA, the full maximum) and the absence of dynamic fees
+  were observed on mainnet on 2026-12-11 ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).
+  Re-run `just minswap-calibrate mainnet` before relying on them.

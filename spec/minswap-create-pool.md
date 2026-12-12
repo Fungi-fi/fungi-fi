@@ -175,6 +175,12 @@ Assets are `ada` or `<policyId>.<tokenNameHex>`; amounts are in the smallest
 unit (lovelace for ADA). `--fee` defaults to 30 (0.3%). The network is the
 devnet if it is running (`INDEXER_URL` set), else `CARDANO_NETWORK`.
 
+A new pool has no fee sharing, as the factory requires, but every mainnet pool
+has since been given it (1666 on almost all). To make a devnet pool earn like
+a mainnet one, follow creation with
+`just minswap-pool-admin update-fee <x> <y> --like-mainnet typical`
+([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).
+
 ## Not yet verified on chain
 
 - No create-pool transaction has been submitted on any network yet. The

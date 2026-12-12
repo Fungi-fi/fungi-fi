@@ -35,3 +35,7 @@ against: if the code and the spec disagree, one of them is wrong.
   asset (`ZapOut` orders, filled by the same batch).
 - [`minswap-order-expiry.md`](minswap-order-expiry.md): the optional order
   expiry, and returning expired orders (`CancelExpiredOrderByAnyone`).
+- [`minswap-lp-fees.md`](minswap-lp-fees.md): how liquidity providers earn
+  (trading fee, protocol fee sharing, dynamic fee), how fungi-fi measures the
+  yield, the fee-admin transactions, and what mainnet's operators do
+  (calibration).

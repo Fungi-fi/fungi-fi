@@ -63,9 +63,13 @@ each order with an expiry, `current_time_approximation ≤ expired_time`. The
 time approximation is the midpoint of the batch's validity range, which must
 be finite and at most 10 minutes wide (`must_get_current_time_approximation`).
 
-fungi-fi's batch uses `from = now − 1 min`, `to = now + 4 min`, so its time
-is `now + 90 s`. The ledger rounds both bounds down to a slot start, so the
-on-chain midpoint is never later than this one. The builder refuses a batch
+fungi-fi's batch copies Minswap's mainnet batcher. The mainnet batcher uses a
+540-slot (9 minute) range that starts when the batch is built; see
+[minswap-lp-fees.md](minswap-lp-fees.md#calibration-what-mainnet-does). Ours
+runs from `now − 20 s` to `now + 520 s`, so its time is `now + 250 s`. An order
+therefore has to live at least about four minutes past the moment the batch is
+built, on mainnet as well as here. The ledger rounds both bounds down to a slot
+start, so the on-chain midpoint is never later than this one. The builder refuses a batch
 that names an order expired by that time, because the whole transaction would
 fail. Auto-discovery (`batch` with no orders named) leaves such orders out.
 
