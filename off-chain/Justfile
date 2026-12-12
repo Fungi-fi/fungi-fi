@@ -36,7 +36,9 @@ clean:
     @rm -rf node_modules dist
 
 # Minswap DEX V2 on the local devnet (spec/minswap-deployment.md). Steps, in
-# order: wallets, params, init, refs, stake, check; or `all` after wallets.
+# order: wallets, params, init, refs, stake, tokens, check; or `all` after wallets.
+# `tokens` mints the ten test tokens (spec/devnet-tokens.md) to the liquidity
+# wallet (account 3).
 # Needs vendor/minswap-dex-v2 at the project root and MNEMONIC in .env.local.
 minswap step: _install
     npx tsx minswap/deploy.ts {{step}}
@@ -49,6 +51,17 @@ minswap step: _install
 # dry-runs unless --submit is given.
 minswap-pool *args: _install
     npx tsx minswap/create-pool.ts {{args}}
+
+# The devnet's ten test tokens (spec/devnet-tokens.md), held by the liquidity
+# wallet (MNEMONIC account 3). Token list: minswap/devnet-tokens.json; what this
+# chain has minted and burned: minswap/deployed/devnet/tokens.json. Devnet only;
+# mint and burn are dry runs unless --submit is given.
+#   just minswap-tokens list
+#   just minswap-tokens mint [--submit]                        (initial supplies not yet minted)
+#   just minswap-tokens mint <index>… --amount N [--submit]
+#   just minswap-tokens burn <index> <amount|all> [--submit]
+minswap-tokens *args: _install
+    npx tsx minswap/tokens.ts {{args}}
 
 # Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits,
 # withdrawals, zap-outs and swaps are orders that a batcher fills:

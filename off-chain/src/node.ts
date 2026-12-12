@@ -165,9 +165,15 @@ export async function fetchYaciChain(adminUrl: string): Promise<Chain> {
  *     back as numbers; the SDK expects strings.
  *   - `/addresses/{addr}/utxos`: the SDK requires `tx_index` and `block` on
  *     every row; Yaci Store emits `output_index` / `block_number` instead.
+ *   - `/txs/{hash}/utxos`: the SDK requires `collateral` and `consumed_by_tx`
+ *     on every output; Yaci Store omits both. They are filled as `false` and
+ *     `null`. The SDK reads neither: `getUtxosByOutRef` returns the output
+ *     whether or not it is spent, on Blockfrost as here.
  *
  * Without these patches, `client.getUtxos()` and `.build()` fail with schema
- * parse errors (e.g. "Blockfrost getUtxos failed").
+ * parse errors (e.g. "Blockfrost getUtxos failed"), and so does
+ * `client.getUtxosByOutRef()` ("Blockfrost getUtxosByOutRef failed": `collateral`
+ * is missing), which loads every Minswap reference script.
  */
 export function installYaciStoreFetchShim(): void {
   const originalFetch = globalThis.fetch;
@@ -205,6 +211,15 @@ export function installYaciStoreFetchShim(): void {
                   ? String(u.block_number)
                   : "";
           }
+        }
+      }
+    } else if (/\/txs\/[^/]+\/utxos/.test(url)) {
+      body = await response.json();
+      const outputs = (body as { outputs?: unknown }).outputs;
+      if (Array.isArray(outputs)) {
+        for (const o of outputs as Array<Record<string, unknown>>) {
+          if (typeof o.collateral !== "boolean") o.collateral = false;
+          if (o.consumed_by_tx === undefined) o.consumed_by_tx = null;
         }
       }
     } else {
