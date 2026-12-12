@@ -48,7 +48,7 @@ shape: which factory UTxO covers the pair, and the addresses and policy id.
 
 | Actor | Role |
 |---|---|
-| Pool creator | Any wallet. Supplies the initial reserves and fees, and receives the creator LP. No signature from Minswap or any admin is involved |
+| Pool creator | Any wallet. Supplies the initial reserves and fees, and receives the creator LP. No signature from Minswap or any admin is involved. With `create --script` a script supplies the reserves and receives the LP, and the wallet only pays the fee ([`minswap-script-owner.md`](minswap-script-owner.md)) |
 
 ## Assets
 

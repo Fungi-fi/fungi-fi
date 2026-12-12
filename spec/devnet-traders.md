@@ -17,6 +17,8 @@ the rest:
 
 - **Account 4 is the fungi-fi protocol wallet.** It is kept out of the
   distribution, so the protocol starts from its genesis ADA and nothing else.
+  It funds fungi-fi's script and pays every fee for it
+  ([`minswap-script-owner.md`](minswap-script-owner.md)).
 - **Accounts 5 to 19 are traders** (15 wallets). Each one receives a random
   set of the test tokens from the liquidity provider, in one transaction, and
   keeps its 10,000 ADA.

@@ -68,7 +68,10 @@ fungi-fi's batch copies Minswap's mainnet batcher. The mainnet batcher uses a
 [minswap-lp-fees.md](minswap-lp-fees.md#calibration-what-mainnet-does). Ours
 runs from `now − 20 s` to `now + 520 s`, so its time is `now + 250 s`. An order
 therefore has to live at least about four minutes past the moment the batch is
-built, on mainnet as well as here. The ledger rounds both bounds down to a slot
+built, on mainnet and preprod. On the devnet the range ends at `now + 270 s`,
+inside the chain's 300 s forecast horizon
+([`minswap-liquidity.md`](minswap-liquidity.md)), so its time is `now + 125 s`
+and about two minutes are enough. The ledger rounds both bounds down to a slot
 start, so the on-chain midpoint is never later than this one. The builder refuses a batch
 that names an order expired by that time, because the whole transaction would
 fail. Auto-discovery (`batch` with no orders named) leaves such orders out.
@@ -94,8 +97,9 @@ input with the i-th output:
 - the output goes to `refund_receiver`;
 - the output's lovelace ≥ the order's lovelace − `max_tip`, and every other
   token is returned exactly;
-- the output's datum matches `refund_receiver_datum` (`is_valid_datum`): none
-  for `EODNoDatum`.
+- the output's datum matches `refund_receiver_datum` (`is_valid_datum`) when
+  the receiver is a script: none for `EODNoDatum`, the hash for
+  `EODDatumHash`, the inline datum hashing to it for `EODInlineDatum`.
 
 What the builder does:
 
@@ -105,9 +109,10 @@ What the builder does:
 - The tip it takes is `min(max_tip, lovelace)`. If the refund would fall below
   the ledger's minimum UTxO, it raises the refund's lovelace. That only shrinks
   the tip, which the validator allows.
-- It refuses orders without an expiry, orders not yet expired, and orders
-  whose `refund_receiver_datum` is not `EODNoDatum`, since it doesn't attach
-  receiver datums.
+- It refuses orders without an expiry and orders not yet expired.
+- A script refund receiver gets its datum: the hash, or the inline datum from
+  the datum store, refusing an order whose inline datum it doesn't know
+  ([`minswap-script-owner.md`](minswap-script-owner.md)).
 
 ## Invariants
 

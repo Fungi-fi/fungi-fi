@@ -77,6 +77,11 @@ expiry_setting_opt]` (`types.ak`). What fungi-fi writes:
 | canceller | `OAMSignature(wallet payment key hash)` (Constr 0) |
 | refund_receiver, success_receiver | the wallet's own address (payment and stake credential) |
 | refund/success_receiver_datum | `EODNoDatum` (Constr 0) |
+
+With `--script`, the owner is a script instead: canceller
+`OAMSpendScript`, receivers the script's address with a chosen receiver
+datum, and funds from the script's UTxOs
+([`minswap-script-owner.md`](minswap-script-owner.md)).
 | lp_asset | the pool's LP asset |
 | step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below; `SwapExactIn` (Constr 0) in `minswap-swap.md`; `ZapOut` (Constr 6) in `minswap-zap-out.md` |
 | max_batcher_fee | `--max-batcher-fee`, default 2 ADA |
@@ -147,7 +152,7 @@ The order validator checks only that the canceller authorised it (for
 | Inputs | pool (`Batching`); orders (`ApplyOrder`); the batcher's UTxOs |
 | Withdrawal | 0 ADA from the pool-batching script's reward address, redeemer `PoolBatchingRedeemer` (the batching rules run here) |
 | Required signer | the batcher's key |
-| Validity | finite at both ends, at most 10 minutes wide (`from = now − 1 min`, `to = now + 4 min`); its midpoint must not be after any order's expiry |
+| Validity | finite at both ends, at most 10 minutes wide (`from = now − 20 s`, `to = from + 540 s`, capped on the devnet as below); its midpoint must not be after any order's expiry |
 | Mint | nothing |
 | Outputs, in order | one per order, in processing order: to `success_receiver` (filled) or `refund_receiver` (killed), value **exactly** as below; then the pool, same address, new value and datum; then change |
 
@@ -167,6 +172,9 @@ The LP in the pool moves opposite to `total_liquidity`.
 Rules the builder meets:
 
 - The batcher is `GlobalSetting.batchers[batcher_index]` and signs.
+- An output to a script receiver carries the datum the order names (none,
+  the hash, or the inline datum from the datum store); a key receiver's gets
+  none ([`minswap-script-owner.md`](minswap-script-owner.md)).
 - `orders_fee[k]` is in `1..max_batcher_fee` of the k-th order (this
   batcher takes the full max, as Minswap's mainnet batcher does).
 - **Input indexes.** Every input that is neither the pool nor the batcher's
@@ -180,6 +188,13 @@ Rules the builder meets:
   doesn't ([`minswap-lp-fees.md`](minswap-lp-fees.md#still-not-like-mainnet)).
 - The validity range is 540 s from `now − 20 s`, the same 9 minutes as
   Minswap's mainnet batcher ([`minswap-order-expiry.md`](minswap-order-expiry.md)).
+  Its upper bound must also lie within the chain's forecast horizon, the
+  stability window of 3k/f slots past the tip, or the node can't evaluate the
+  scripts (Ogmios `PastHorizon`). That is 36 hours on mainnet and preprod, but
+  300 s on the devnet (k = 100, f = 1, from the live genesis). So the bound is
+  capped at `now + horizon − 30 s`, which on the devnet gives
+  `now + 270 s`: a 290 s range with its midpoint at `now + 125 s`. Found on the
+  first devnet batch: `to` at slot 39055, horizon at slot 39000.
 
 ## Invariants
 

@@ -205,7 +205,7 @@ validator's pool-value check, with none unreadable.
 | `allow_dynamic_fee` | **no pool** | no pool | off |
 | Vol fee in batches | `None` in every sampled batch (62 pools, 46 batches) | `None` | `None`; `--vol-fee` to try Some |
 | `orders_fee` | the order's full `max_batcher_fee`, 2 ADA, in every sampled order | the same | the same |
-| Validity range | 540 slots (9 min), starting 7–131 s (median 35 s) before the block | 540 or 180 slots | 540 s, from `now − 20 s` |
+| Validity range | 540 slots (9 min), starting 7–131 s (median 35 s) before the block | 540 or 180 slots | 540 s, from `now − 20 s`; on the devnet cut to 290 s by its 300 s forecast horizon (`minswap-liquidity.md`) |
 | Pools per batch | 1 ×35, 2 ×6, 3 ×5 (multi-pool routing) | mostly 1 | always 1 |
 
 So:
@@ -239,6 +239,11 @@ So:
 - **Roles.** The devnet uses one key for every role, and Minswap's keys can't be
   used. Mainnet's fee roles are keys too, so the validator path
   (`PAMSignature`) is the same.
+- **Batch validity range.** The devnet's forecast horizon is 300 s (k = 100,
+  f = 1), so a 540 s range can't be evaluated there. The devnet batch runs
+  290 s, from `now − 20 s` to `now + 270 s`, which moves its time
+  approximation to `now + 125 s` (`minswap-liquidity.md`). Mainnet's 36 h
+  horizon never binds.
 
 ## CLI
 
@@ -289,6 +294,5 @@ fungi-fi follows the code.
   byte for byte, but the built transactions have not been through the ledger.
 - **A batch with `Some(vol)`** on a pool that allows a dynamic fee. No mainnet
   or preprod batch has sent one.
-- **The 540-slot validity range** against the devnet's slot clock.
 - **The calibration is a snapshot** (mainnet 2026-12-12, preprod 2026-12-11). Minswap can change fees,
   roles and batcher behaviour; re-run `calibrate --save` before relying on it.

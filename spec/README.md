@@ -44,6 +44,10 @@ against: if the code and the spec disagree, one of them is wrong.
   asset (`ZapOut` orders, filled by the same batch).
 - [`minswap-order-expiry.md`](minswap-order-expiry.md): the optional order
   expiry, and returning expired orders (`CancelExpiredOrderByAnyone`).
+- [`minswap-script-owner.md`](minswap-script-owner.md): the same Minswap
+  transactions with a script (fungi-fi's always-succeeding `txValidator`, a
+  stand-in for the vault) owning the funds: receiver datums, the datum store,
+  and what a batcher and canceller must attach.
 - [`minswap-lp-fees.md`](minswap-lp-fees.md): how liquidity providers earn
   (trading fee, protocol fee sharing, dynamic fee), how fungi-fi measures the
   yield, the fee-admin transactions, and what mainnet's operators do
