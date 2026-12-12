@@ -34,6 +34,9 @@ against: if the code and the spec disagree, one of them is wrong.
 - [`devnet-traders.md`](devnet-traders.md): the fungi-fi protocol wallet and
   the trader wallets, and the transaction that hands the traders a random
   share of the test tokens, drawn afresh for each devnet.
+- [`devnet-simulation.md`](devnet-simulation.md): simulated trading on one
+  devnet pool: random traders swap, chaining orders, and the devnet batcher
+  fills them; a bounded run and a background service.
 - [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
   liquidity pool from any wallet, on the devnet, preprod or mainnet.
 - [`minswap-liquidity.md`](minswap-liquidity.md): adding and removing liquidity

@@ -113,6 +113,9 @@ record goes when the chain is wiped.
 Run `distribute` after `just minswap pools`; it hands out what the pools left
 in the liquidity provider's wallet.
 
+The trading simulator ([`devnet-simulation.md`](devnet-simulation.md)) trades
+from these wallets, with what they hold on chain at the time (not the record).
+
 ## Invariants
 
 1. **The protocol wallet gets nothing.** It is never a trader, and no output
