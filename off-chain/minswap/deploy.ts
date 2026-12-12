@@ -8,19 +8,21 @@
 //   init     DEX initialisation tx (mint MSF + MSGS, factory + global-setting UTxOs)
 //   refs     publish the six reference scripts, one tx each; write references.json
 //   stake    register the pool-batching and expired-order-cancel stake credentials
-//   tokens   mint the initial supply of the ten test tokens to the liquidity
+//   tokens   mint the initial supply of the test tokens to the liquidity
 //            provider (spec/devnet-tokens.md; same as `minswap/tokens.ts mint --submit`)
+//   pools    create the pools in devnet-pools.json from the liquidity provider and
+//            give each the fees its mainnet original has (spec/devnet-pools.md)
 //   check    verify the deployment on chain
-//   all      params → init → refs → stake → tokens → check
+//   all      params → init → refs → stake → tokens → pools → check
 //
 // Output goes to off-chain/minswap/deployed/devnet/, in the same file shapes as
 // vendor/minswap-dex-v2/deployed/<network>/ (params.json, script.json,
-// references.json) plus state.json for our own bookkeeping, and tokens.json for
-// the test tokens.
+// references.json) plus state.json for our own bookkeeping, tokens.json for
+// the test tokens and pools.json for the pools.
 //
 // Wallets all come from MNEMONIC (off-chain/.env.local):
-//   account 0  admin       pays for the deployment; admin and fee roles in the global setting;
-//                          its stake key is the pool stake credential
+//   account 0  admin       pays for the deployment; admin and fee roles in the global setting
+//                          (it sets the pools' fees); its stake key is the pool stake credential
 //   account 1  batcher     the only whitelisted batcher; must not place orders
 //   account 2  ref holder  owns the reference-script UTxOs; never spend from it
 //   account 3  liquidity   holds the test tokens; creates the pools and hands tokens to
@@ -41,6 +43,20 @@ import {
 
 import { createProviderClient, loadEnv, topupOnDevnet } from "../src/node.js";
 import { type GlobalSetting } from "./data.js";
+import {
+  creationNeeds,
+  loadPoolConfig,
+  loadPoolRecord,
+  planDevnetPool,
+  POOL_CONFIG,
+  POOL_RECORD,
+  poolActions,
+  recordPoolTx,
+  savePoolRecord,
+  settingsMatch,
+  type PlannedPool,
+} from "./devnet-pools.js";
+import { fetchReferenceScripts, loadNetwork } from "./network.js";
 import {
   deriveMinswap,
   loadMinswapBlueprint,
@@ -64,11 +80,19 @@ import {
   saveLedger,
 } from "./test-tokens.js";
 import {
+  buildCreatePoolTx,
   buildInitTx,
   buildReferenceScriptTx,
   buildStakeRegistrationTx,
+  buildUpdateDynamicFeeTx,
+  buildUpdatePoolFeeTx,
+  findGlobalSetting,
+  findPool,
+  listFactoryUtxos,
+  selectFactory,
   signAndSubmitTx,
   stakeScripts,
+  type PoolUtxo,
 } from "./txs.js";
 
 const DIR = fileURLToPath(new URL("./deployed/devnet/", import.meta.url));
@@ -311,6 +335,131 @@ async function tokens() {
   console.log(`wrote ${TOKEN_LEDGER}`);
 }
 
+// ---------- pools ----------
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const lovelaceIn = (us: readonly UTxO.UTxO[]) => us.reduce((s, u) => s + Assets.lovelaceOf(u.assets), 0n);
+const unitIn = (us: readonly UTxO.UTxO[], unit: string) => us.reduce((s, u) => s + Assets.getByUnit(u.assets, unit), 0n);
+const fmtAda = (lovelace: bigint) => (lovelace / 1_000_000n).toLocaleString("en-US");
+const fmtCut = (x: bigint | undefined) => (x === undefined ? "None" : String(x));
+
+/** Poll the indexer until `f` gives a value (it lags the node by a block or two). */
+async function waitFor<T>(what: string, f: () => Promise<T | undefined>, tries = 30): Promise<T> {
+  for (let i = 0; i < tries; i++) {
+    const v = await f();
+    if (v !== undefined) return v;
+    await sleep(2_000);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/** The live pool once the indexer shows the output of `txHash`. */
+const poolFrom = (p: PlannedPool, d: ReturnType<typeof loadDeployment>, txHash: string) =>
+  waitFor(`pool ${p.spec.name} from ${txHash}`, async () => {
+    const pool = await findPool(read, d, p.plan.lpName);
+    return pool && TransactionHash.toHex(pool.utxo.transactionId) === txHash ? pool : undefined;
+  });
+
+// Per pool to create: room for the transaction fee and the change outputs.
+const POOL_TX_MARGIN = 10_000_000n;
+
+/** devnet-pools.json planned against this chain's tokens, or undefined if it has not been generated. */
+function plannedPools(d: ReturnType<typeof loadDeployment>) {
+  const tokens = testTokens();
+  if (!tokens) return undefined;
+  const config = loadPoolConfig();
+  if (!config) return undefined;
+  return { tokens, config, planned: config.pools.map((p) => planDevnetPool(p, tokens, d.hashes.poolBatchingHash)) };
+}
+
+async function pools() {
+  const d = loadDeployment();
+  if (!loadProjectBlueprint()) throw new Error("the pools step needs the project blueprint");
+  const p = plannedPools(d);
+  if (!p) {
+    console.log(`${POOL_CONFIG} is missing: make it with npx tsx minswap/pools-config.ts generate`);
+    return;
+  }
+  const ledger = loadLedger();
+  checkLedgerPolicies(ledger, p.tokens);
+  const used = new Set(p.config.pools.flatMap((x) => x.sides.map((s) => s.asset)).filter((a) => a !== "ada"));
+  const unminted = [...used].filter((i) => !ledger?.tokens[String(i)]);
+  if (unminted.length > 0) {
+    throw new Error(`test tokens ${unminted.join(", ")} are not minted on this chain: run the tokens step first`);
+  }
+
+  const todo: { pp: PlannedPool; pool: PoolUtxo | undefined; create: boolean }[] = [];
+  for (const pp of p.planned) {
+    const pool = await findPool(read, d, pp.plan.lpName);
+    const a = poolActions(pool?.view.datum, pp);
+    if (a.create || a.updateFee || a.dynamicFee) todo.push({ pp, pool, create: a.create });
+  }
+  if (todo.length === 0) return console.log(`every pool in devnet-pools.json is set up (${POOL_RECORD})`);
+
+  // Everything the new pools take must be in the liquidity wallet before the
+  // first one is created, so a short faucet leaves no half-built set.
+  const toCreate = todo.filter((t) => t.create).map((t) => t.pp);
+  if (toCreate.length > 0) {
+    const needs = creationNeeds(toCreate);
+    const lovelaceNeed = needs.lovelace + POOL_TX_MARGIN * BigInt(toCreate.length);
+    const utxos = await liquidity.getWalletUtxos();
+    for (const [unit, q] of needs.units) {
+      const held = unitIn(utxos, unit);
+      if (held < q) throw new Error(`the liquidity wallet holds ${held} of ${unit}; the pools need ${q}: mint more with tokens.ts`);
+    }
+    const have = lovelaceIn(utxos);
+    if (have < lovelaceNeed) {
+      const addr = await bech(liquidity);
+      const ada = Number((lovelaceNeed - have) / 1_000_000n) + 1;
+      console.log(`liquidity wallet holds ${fmtAda(have)} ADA; the ${toCreate.length} new pools need ${fmtAda(lovelaceNeed)}: topping up ${ada.toLocaleString("en-US")} ADA from the faucet`);
+      let ok: boolean;
+      try {
+        ok = await topupOnDevnet(env.provider, addr, ada);
+      } catch (e) {
+        throw new Error(`${(e as Error).message}: the faucet did not supply ${ada} ADA to ${addr}. No pool was created.`);
+      }
+      if (!ok) throw new Error(`no devnet faucet (admin URL) to fund ${addr}. No pool was created.`);
+      await waitFor("the faucet top-up", async () =>
+        lovelaceIn(await liquidity.getWalletUtxos()) >= lovelaceNeed ? true : undefined,
+      );
+    }
+  }
+
+  const loaded = loadNetwork(bp, "devnet");
+  if (!loaded.ok) throw new Error(loaded.reason);
+  const refScripts = await fetchReferenceScripts(read, loaded.value, ["authen", "factory", "pool"] as const);
+  const gs = await findGlobalSetting(read, d);
+  const adminCtx = { refScripts: { pool: refScripts.pool }, globalSetting: gs.utxo, setting: gs.setting };
+  const record = loadPoolRecord();
+
+  for (const t of todo) {
+    const { pp } = t;
+    const name = pp.spec.name;
+    let pool = t.pool;
+    if (t.create) {
+      const factory = selectFactory(await listFactoryUtxos(liquidity, d), pp.plan.lpName);
+      const built = await buildCreatePoolTx(liquidity, d, refScripts, pp.plan, factory);
+      const hex = await confirm(`create ${name} (copies ${pp.spec.mirrors.label}, fee ${pp.spec.createFee})`, await built.signAndSubmit());
+      savePoolRecord(recordPoolTx(record, pp, "CreatePool", hex));
+      pool = await poolFrom(pp, d, hex);
+    }
+    const a = poolActions(pool!.view.datum, pp);
+    if (a.updateFee) {
+      const { feeA, feeB, feeSharing } = pp.target;
+      const { built } = await buildUpdatePoolFeeTx(admin, adminCtx, pool!, { feeA, feeB, feeSharing });
+      const hex = await confirm(`  UpdatePoolFee ${name}: fees ${feeA}/${feeB}, cut ${fmtCut(feeSharing)}`, await built.signAndSubmit());
+      savePoolRecord(recordPoolTx(record, pp, "UpdatePoolFee", hex));
+      pool = await poolFrom(pp, d, hex);
+    }
+    if (a.dynamicFee) {
+      const { built } = await buildUpdateDynamicFeeTx(admin, adminCtx, pool!, pp.target.allowDynamicFee);
+      const hex = await confirm(`  UpdateDynamicFee ${name}: ${pp.target.allowDynamicFee ? "on" : "off"}`, await built.signAndSubmit());
+      savePoolRecord(recordPoolTx(record, pp, "UpdateDynamicFee", hex));
+    }
+  }
+  console.log(`wrote ${POOL_RECORD}`);
+}
+
 async function check() {
   const d = loadDeployment();
   const state = loadState();
@@ -384,15 +533,38 @@ async function check() {
       else report("OK", `test token ${t.index} ${t.label} ${t.policyId}: minted ${minted}, liquidity wallet holds ${held}`);
     }
   }
+
+  // Pools: each configured pool exists with its target fees. Reserves move
+  // with trading, so they are shown, not checked.
+  const planned = all ? plannedPools(d) : undefined;
+  if (!all) report("SKIP", "pools: no project blueprint");
+  else if (!planned) report("SKIP", `pools: no ${POOL_CONFIG}`);
+  else {
+    for (const pp of planned.planned) {
+      const pool = await findPool(read, d, pp.plan.lpName);
+      const t = pp.target;
+      const want = `fees ${t.feeA}/${t.feeB} cut ${fmtCut(t.feeSharing)}${t.allowDynamicFee ? " dynamic" : ""}`;
+      if (!pool) {
+        report("FAIL", `pool ${pp.spec.name}: not created`);
+        continue;
+      }
+      const v = pool.view.datum;
+      const has = `fees ${v.baseFeeANumerator}/${v.baseFeeBNumerator} cut ${fmtCut(v.feeSharingNumerator)}${v.allowDynamicFee ? " dynamic" : ""}`;
+      report(
+        settingsMatch(v, t) ? "OK" : "FAIL",
+        `pool ${pp.spec.name} (copies ${pp.spec.mirrors.label}) ${has}${settingsMatch(v, t) ? "" : `, want ${want}`}; reserves ${v.reserveA}/${v.reserveB}`,
+      );
+    }
+  }
   if (!ok) process.exit(1);
 }
 
 // ---------- dispatch ----------
 
-const steps: Record<string, () => Promise<unknown>> = { wallets, params, init, refs, stake, tokens, check };
+const steps: Record<string, () => Promise<unknown>> = { wallets, params, init, refs, stake, tokens, pools, check };
 const step = process.argv[2] ?? "";
 if (step === "all") {
-  for (const s of ["params", "init", "refs", "stake", "tokens", "check"]) {
+  for (const s of ["params", "init", "refs", "stake", "tokens", "pools", "check"]) {
     console.log(`\n== ${s}`);
     await steps[s]!();
   }

@@ -25,9 +25,12 @@ against: if the code and the spec disagree, one of them is wrong.
   generated project. Replace it with your own protocol's spec.
 - [`minswap-deployment.md`](minswap-deployment.md): deploying Minswap's DEX V2
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
-- [`devnet-tokens.md`](devnet-tokens.md): the ten test tokens fungi-fi mints
+- [`devnet-tokens.md`](devnet-tokens.md): the test tokens fungi-fi mints
   on the devnet to pair in pools, the wallet that holds them, and where they
   are recorded.
+- [`devnet-pools.md`](devnet-pools.md): the pools the devnet starts with,
+  copies of the largest mainnet pools (prices, depth and fees), and the
+  deployment step that creates them.
 - [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
   liquidity pool from any wallet, on the devnet, preprod or mainnet.
 - [`minswap-liquidity.md`](minswap-liquidity.md): adding and removing liquidity

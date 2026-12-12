@@ -2,11 +2,13 @@
 // data, and optionally save it as the snapshot the devnet copies
 // (spec/minswap-lp-fees.md, "Calibration").
 //
-//   calibrate <mainnet|preprod> [<lpName>…] [--top N] [--batches N] [--save]
+//   calibrate <mainnet|preprod> [<lpName>…] [--top N] [--top-pairs N] [--batches N] [--save]
 //
 // Read-only: it queries Koios's public API (no key, nothing about this project
 // or its wallets is sent) and submits nothing. It needs no .env and no devnet.
 //   --top N      keep the N largest ADA pools in the snapshot (default 10)
+//   --top-pairs N  keep the N largest pools without ADA, by ADA value, and the
+//                ADA pool of each of their tokens (default 5; spec/devnet-pools.md)
 //   <lpName>…    also keep these pools (LP token names, hex)
 //   --batches N  read the N most recent pool transactions (default 50)
 //   --save       write off-chain/minswap/calibration/<network>.json
@@ -14,6 +16,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 
 import {
   CALIBRATION_DIR,
+  samplePairs,
   calibrationPath,
   KOIOS_BASE,
   type KoiosNetwork,
@@ -34,17 +37,20 @@ import { loadMinswapBlueprint } from "./scripts.js";
 const argv = process.argv.slice(2);
 const { flag, has } = argParser(argv);
 const top = Number(flag("top") ?? "10");
+const topPairs = Number(flag("top-pairs") ?? "5");
 const batchCount = Number(flag("batches") ?? "50");
 const save = has("save");
 const [networkArg, ...lpNames] = argv;
 
 function usage(msg?: string): never {
   if (msg) console.error(msg);
-  console.error("usage: npx tsx minswap/calibrate.ts <mainnet|preprod> [<lpName>...] [--top N] [--batches N] [--save]");
+  console.error("usage: npx tsx minswap/calibrate.ts <mainnet|preprod> [<lpName>...] [--top N] [--top-pairs N] [--batches N] [--save]");
   process.exit(1);
 }
 if (networkArg !== "mainnet" && networkArg !== "preprod") usage();
-if (!Number.isInteger(top) || top < 0 || !Number.isInteger(batchCount) || batchCount < 0) usage("bad --top or --batches");
+for (const [name, n] of [["--top", top], ["--top-pairs", topPairs], ["--batches", batchCount]] as const) {
+  if (!Number.isInteger(n) || n < 0) usage(`bad ${name}`);
+}
 const network: KoiosNetwork = networkArg;
 
 const bp = loadMinswapBlueprint();
@@ -105,7 +111,10 @@ const globalSetting = readGlobalSetting(gsUtxo);
 const msp = d.assets.poolAuthen;
 const poolUtxos = await assetUtxos(msp.policyId, msp.tokenName);
 const { pools, unreadable } = readPools(d, poolUtxos);
-const sampled = samplePools(pools, top, lpNames);
+const pairSample = samplePairs(pools, topPairs);
+// The top ADA pools first, so their order (and the devnet tokens copying them)
+// does not change when pairs are added; then each pair token's ADA pool.
+const sampled = samplePools(pools, top, [...lpNames, ...pairSample.adaLegs.map((p) => p.lpName)]);
 
 // A pool UTxO is made by the pool's last transaction, usually a batch: the most
 // recent ones are a sample of what the batchers do now.
@@ -118,7 +127,7 @@ const calibration: Calibration = {
   fetchedAt: new Date().toISOString(),
   source: base,
   globalSetting,
-  pools: summarisePools(pools, unreadable, sampled),
+  pools: summarisePools(pools, unreadable, sampled, pairSample.pairs),
   batches,
 };
 
@@ -149,6 +158,13 @@ for (const x of sampled) {
   console.log(
     `  ${x.label.padEnd(20)} fee ${x.feeA}/${x.feeB}  sharing ${x.feeSharing ?? "None"}  dynamic ${x.allowDynamicFee}` +
       `  ADA ${BigInt(x.reserveA) / 1_000_000n}  protocol balance ${x.protocolBalanceA}/${x.protocolBalanceB}  ${x.lpName}`,
+  );
+}
+console.log(`\nSampled pools without ADA (by ADA value: twice the smaller side, at each token's ADA price)`);
+for (const x of pairSample.pairs) {
+  console.log(
+    `  ${x.label.padEnd(20)} fee ${x.feeA}/${x.feeB}  sharing ${x.feeSharing ?? "None"}  dynamic ${x.allowDynamicFee}` +
+      `  ≈ADA ${pairSample.values.get(x.lpName)! / 1_000_000n}  ${x.lpName}`,
   );
 }
 const b = calibration.batches;

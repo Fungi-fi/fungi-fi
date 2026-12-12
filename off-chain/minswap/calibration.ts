@@ -143,6 +143,11 @@ export type Calibration = {
     dynamicFeeAllowed: number;
     unreadable: string[]; // pool UTxOs not of the form the validator accepts
     sampled: CalibratedPool[];
+    /**
+     * The largest pools without ADA, by ADA value (samplePairs). Each side's
+     * ADA pool is in `sampled`. Absent from snapshots taken before pairs were read.
+     */
+    sampledPairs?: CalibratedPool[];
   };
   batches: {
     txs: string[];
@@ -304,7 +309,12 @@ export function samplePools(pools: readonly CalibratedPool[], top: number, lpNam
   return [...chosen.values()];
 }
 
-export function summarisePools(pools: readonly CalibratedPool[], unreadable: string[], sampled: CalibratedPool[]) {
+export function summarisePools(
+  pools: readonly CalibratedPool[],
+  unreadable: string[],
+  sampled: CalibratedPool[],
+  sampledPairs?: CalibratedPool[],
+) {
   return {
     count: pools.length,
     feeTiers: tally(pools.map((p) => `${p.feeA}/${p.feeB}`)),
@@ -312,7 +322,65 @@ export function summarisePools(pools: readonly CalibratedPool[], unreadable: str
     dynamicFeeAllowed: pools.filter((p) => p.allowDynamicFee).length,
     unreadable,
     sampled,
+    ...(sampledPairs ? { sampledPairs } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Token/token pools
+// ---------------------------------------------------------------------------
+
+const assetUnit = (a: Asset) => a.policyId + a.tokenName;
+
+/**
+ * An ADA pool only prices its token if it holds at least this much ADA: a
+ * thin pool's price is easy to push anywhere, and would make an obscure pair
+ * look large.
+ */
+export const MIN_PRICING_ADA = 10_000_000_000n; // 10,000 ADA, in lovelace
+
+/** Each token's ADA pool (one per token: the LP name is per pair), if deep enough to price it. */
+export function adaPools(pools: readonly CalibratedPool[], minAda = MIN_PRICING_ADA) {
+  const m = new Map<string, CalibratedPool>();
+  for (const p of pools) {
+    if (isAda(p.assetA) && BigInt(p.reserveA) >= minAda) m.set(assetUnit(p.assetB), p);
+  }
+  return m;
+}
+
+/**
+ * A token/token pool's size in lovelace: twice the smaller side's value at its
+ * ADA pool's price. Taking the smaller side keeps one mispriced token from
+ * inflating the pair. Undefined if either side has no ADA pool to price it.
+ */
+export function pairAdaValue(p: CalibratedPool, prices: ReadonlyMap<string, CalibratedPool>): bigint | undefined {
+  const side = (a: Asset, reserve: string) => {
+    const ada = prices.get(assetUnit(a));
+    return ada ? (BigInt(reserve) * BigInt(ada.reserveA)) / BigInt(ada.reserveB) : undefined;
+  };
+  const a = side(p.assetA, p.reserveA);
+  const b = side(p.assetB, p.reserveB);
+  if (a === undefined || b === undefined) return undefined;
+  return 2n * (a < b ? a : b);
+}
+
+/**
+ * The `top` largest pools without ADA whose two tokens both have an ADA pool
+ * to price them, largest first, and those ADA pools (in pair order, each once).
+ */
+export function samplePairs(pools: readonly CalibratedPool[], top: number, minAda = MIN_PRICING_ADA) {
+  const prices = adaPools(pools, minAda);
+  const valued = pools
+    .filter((p) => !isAda(p.assetA))
+    .map((p) => ({ p, v: pairAdaValue(p, prices) }))
+    .filter((x): x is { p: CalibratedPool; v: bigint } => x.v !== undefined)
+    .sort((x, y) => (y.v > x.v ? 1 : y.v < x.v ? -1 : 0));
+  const pairs = valued.slice(0, top).map((x) => x.p);
+  const legs = new Map<string, CalibratedPool>();
+  for (const p of pairs) {
+    for (const a of [p.assetA, p.assetB]) legs.set(assetUnit(a), prices.get(assetUnit(a))!);
+  }
+  return { pairs, adaLegs: [...legs.values()], values: new Map(valued.map((x) => [x.p.lpName, x.v])) };
 }
 
 // ---------------------------------------------------------------------------

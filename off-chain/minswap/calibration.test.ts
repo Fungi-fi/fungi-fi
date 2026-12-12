@@ -15,6 +15,7 @@ import {
   readBatches,
   readGlobalSetting,
   readPools,
+  samplePairs,
   samplePools,
   summarisePools,
   type Calibration,
@@ -63,6 +64,18 @@ describe.skipIf(!d)("mainnet, as recorded", () => {
     const summary = summarisePools(pools, unreadable, sampled);
     expect(Object.fromEntries(summary.feeSharing.map((t) => [t.value, t.count]))).toEqual({ "1666": 2, "3666": 2, "3333": 1 });
     expect(summary.dynamicFeeAllowed).toBe(0);
+  });
+
+  it("pairs: pools without ADA ranked by ADA value, with each token's ADA pool", () => {
+    const { pools } = readPools(d!, fixture<KoiosUtxo[]>("mainnet-pools.json"));
+    const all = samplePairs(pools, 5);
+    expect(all.pairs.map((p) => p.label)).toEqual(["NIGHT/SNEK", "NIGHT/MIN"]);
+    // twice the smaller side: NIGHT/SNEK's NIGHT side is ≈1.55M ADA at ADA/NIGHT's price
+    expect(all.values.get(all.pairs[0]!.lpName)! / 1_000_000_000_000n).toBe(3n);
+    const one = samplePairs(pools, 1);
+    expect(one.adaLegs.map((p) => p.label)).toEqual(["ADA/NIGHT", "ADA/SNEK"]);
+    // no ADA pool deep enough to price them: no pairs
+    expect(samplePairs(pools, 5, 10n ** 20n).pairs).toEqual([]);
   });
 
   it("batches: vol fee None, the full max batcher fee, a 540-slot validity range", () => {

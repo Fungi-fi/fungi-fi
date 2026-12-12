@@ -188,7 +188,8 @@ they are.
 
 ## Calibration: what mainnet does
 
-Read from Koios's public API on 2026-12-11 (`calibrate.ts`; the snapshots are
+Read from Koios's public API on 2026-12-11, and mainnet again on 2026-12-12
+(`calibrate.ts`; the snapshots are
 `off-chain/minswap/calibration/mainnet.json` and `preprod.json`, with the
 source transaction hashes). Every datum and redeemer goes through our own
 decoders. All 3,519 mainnet and 492 preprod pools decoded and passed the
@@ -199,13 +200,13 @@ validator's pool-value check, with none unreadable.
 | Fee roles | `PAMSignature` keys. `pool_fee_updater` = `fee_sharing_taker` (`ac1871…`); separate stake-key and dynamic-fee keys | keys | all `PAMSignature`, account 0 (`deploy.ts`) |
 | `admin` | `PAMSpendScript` (`4abd70…`) | key | account 0 |
 | Batchers | 1 key | 3 keys | 1 key, account 1 |
-| Fee sharing on pools | **every pool**: 1666 ×3494, 3666 ×21, 5000 ×3, 3333 ×1 | every pool (1666 ×484) | None at creation, until `pool-admin update-fee` |
+| Fee sharing on pools | **every pool**: 1666 ×3494, 3666 ×21, 5000 ×3, 3333 ×1 | every pool (1666 ×484) | None at creation, until `pool-admin update-fee`; the starting pools get their mainnet original's (`devnet-pools.md`) |
 | Most common base fee | 30/30 (1,790 of 3,519); then 100/100, 5/5, 300/300, 200/200; a few asymmetric (e.g. ADA/MIN 30/100) | 30/30 | 30/30 (`create-pool --fee`) |
 | `allow_dynamic_fee` | **no pool** | no pool | off |
-| Vol fee in batches | `None` in every sampled batch (68 pools, 41 batches) | `None` | `None`; `--vol-fee` to try Some |
+| Vol fee in batches | `None` in every sampled batch (62 pools, 46 batches) | `None` | `None`; `--vol-fee` to try Some |
 | `orders_fee` | the order's full `max_batcher_fee`, 2 ADA, in every sampled order | the same | the same |
-| Validity range | 540 slots (9 min), starting 12–111 s (median 31 s) before the block | 540 or 180 slots | 540 s, from `now − 20 s` |
-| Pools per batch | 1 ×24, 2 ×7, 3 ×10 (multi-pool routing) | mostly 1 | always 1 |
+| Validity range | 540 slots (9 min), starting 7–131 s (median 35 s) before the block | 540 or 180 slots | 540 s, from `now − 20 s` |
+| Pools per batch | 1 ×35, 2 ×6, 3 ×5 (multi-pool routing) | mostly 1 | always 1 |
 
 So:
 
@@ -249,7 +250,7 @@ So:
 | `just minswap-pool-admin update-fee <x> <y> [--like-mainnet <pool\|typical>] [--like-preprod …] [--fee-a N] [--fee-b N] [--fee-sharing N\|none]` | UpdatePoolFee. Flags override the copied settings; settings not given keep the current value |
 | `just minswap-pool-admin dynamic-fee <x> <y> on\|off` | UpdateDynamicFee |
 | `just minswap-pool-admin withdraw-fee-sharing <x> <y>` | WithdrawFeeSharing |
-| `just minswap-calibrate <mainnet\|preprod> [<lpName>…] [--top N] [--batches N] [--save]` | Read-only Koios reading of the table above; `--save` refreshes the snapshot |
+| `just minswap-calibrate <mainnet\|preprod> [<lpName>…] [--top N] [--top-pairs N] [--batches N] [--save]` | Read-only Koios reading of the table above; `--save` refreshes the snapshot. `--top-pairs` also keeps the largest pools without ADA and their tokens' ADA pools, which the devnet's starting pools copy ([`devnet-pools.md`](devnet-pools.md)) |
 
 ## Where Minswap's documents and code differ
 
@@ -289,5 +290,5 @@ fungi-fi follows the code.
 - **A batch with `Some(vol)`** on a pool that allows a dynamic fee. No mainnet
   or preprod batch has sent one.
 - **The 540-slot validity range** against the devnet's slot clock.
-- **The calibration is a snapshot** (2026-12-11). Minswap can change fees,
+- **The calibration is a snapshot** (mainnet 2026-12-12, preprod 2026-12-11). Minswap can change fees,
   roles and batcher behaviour; re-run `calibrate --save` before relying on it.

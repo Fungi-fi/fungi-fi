@@ -12,6 +12,7 @@
     { "index": 6, "label": "TKN6", "decimals": 6, "initialSupply": "1000000000000000" },
     { "index": 7, "label": "TKN7", "decimals": 6, "initialSupply": "1000000000000000" },
     { "index": 8, "label": "TKN8", "decimals": 6, "initialSupply": "1000000000000000" },
-    { "index": 9, "label": "TKN9", "decimals": 6, "initialSupply": "1000000000000000" }
+    { "index": 9, "label": "TKN9", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 10, "label": "TKN10", "decimals": 6, "initialSupply": "1000000000000000" }
   ]
 }

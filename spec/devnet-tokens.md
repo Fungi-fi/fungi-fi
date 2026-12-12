@@ -1,6 +1,6 @@
 # Devnet test tokens
 
-> Specification of the ten fungible tokens fungi-fi mints on the local devnet
+> Specification of the fungible test tokens fungi-fi mints on the local devnet
 > to pair in Minswap DEX V2 pools and to trade in simulations. Devnet only:
 > the minting policy lets anyone mint or burn. Validator:
 > `on-chain/validators/tokens.ak`. Code: `off-chain/minswap/test-tokens.ts`
@@ -10,8 +10,10 @@
 ## Overview
 
 On mainnet a Minswap pool pairs ADA (or a token) with a token someone else
-issued. The devnet has no such tokens, so fungi-fi issues its own: ten
-tokens, one minting policy each, all with the **empty token name**. A token's
+issued. The devnet has no such tokens, so fungi-fi issues its own: eleven
+tokens, one minting policy each, all with the **empty token name**. Each one
+stands in for a mainnet token in the devnet's starting pools
+([`devnet-pools.md`](devnet-pools.md)); TKN10 was added for those pools. A token's
 asset unit is therefore its policy id alone, as for many mainnet tokens.
 
 The tokens are minted once per chain, by the deployment, to one wallet, the
@@ -31,13 +33,18 @@ comes from the same `MNEMONIC`. The deployment's `wallets` step funds it with
 `tokens` step does the same if it finds the wallet empty, so a deployment made
 before account 3 existed needs no rerun of `wallets`. With Yaci's default
 mnemonic, account 3 already holds 10 000 ADA from the devnet's genesis, so
-neither top-up is needed to mint; rerun `wallets` before creating large pools.
+neither top-up is needed to mint. The `pools` step tops the wallet up to what
+the starting pools need ([`devnet-pools.md`](devnet-pools.md)).
 
 ## Assets
 
 | Index | Label | Decimals | Initial supply (smallest unit) | Token name |
 |---|---|---|---|---|
-| 0 to 9 | `TKN0` to `TKN9` | 6 | 10^15 (1 000 000 000 whole tokens) | empty |
+| 0 to 10 | `TKN0` to `TKN10` | 6 | 10^15 (1 000 000 000 whole tokens) | empty |
+
+Tokens are added by appending to `devnet-tokens.json` (by hand, or by
+`pools-config.ts generate` when the pool list needs one); the `tokens` step
+then mints only the new ones.
 
 Labels and decimals are fungi-fi's bookkeeping only: the chain carries no
 metadata for these tokens (no CIP-25 or CIP-68), so the label is how people
@@ -59,6 +66,7 @@ does; `just minswap-tokens list` prints them):
 | 7 | `83034652614576e1b2ec923ed0d76125190e5db802fcad934a30ab04` |
 | 8 | `4dbf638e7e1b1f2f7ed9535682b9e837f49111a7e4368e9f01fda207` |
 | 9 | `e8dd316d7cee629cfc25710e167ec51247c051e319024e50a6212f04` |
+| 10 | `df866bd6b7038c269a7b0ad0688af412ab337a0665dfd6b293036a70` |
 
 In the Minswap CLIs a token is written `<policyId>.` with an empty name, for
 example `6a9a…fc81.` for `TKN0`.
@@ -109,8 +117,8 @@ One transaction may mint or burn any of the tokens.
 - **Outputs:** change to the liquidity wallet, carrying the minted tokens.
 - **Signers:** the liquidity wallet (for its inputs).
 
-The initial mint puts all ten tokens in one transaction. Each script is
-97 bytes, so the transaction stays small.
+The initial mint puts every unminted token in one transaction. Each script
+is 97 bytes, so the transaction stays small.
 
 ## CLI
 

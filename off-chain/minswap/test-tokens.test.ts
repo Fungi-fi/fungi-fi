@@ -26,10 +26,10 @@ const fakeToken = (index: number, policyId = String(index).padStart(2, "0").repe
 const emptyLedger = (): TokenLedger => ({ holder: { account: 3, address: "addr_test1..." }, tokens: {} });
 
 describe("devnet-tokens.json", () => {
-  it("lists indexes 0..9 for account 3, empty names, 6 decimals, 10^15 units each", () => {
+  it("lists indexes 0..10 for account 3 (TKN10 added for the pools), 6 decimals, 10^15 units each", () => {
     expect(config.holderAccount).toBe(3);
     expect(config.validator).toBe("tokens.mint");
-    expect(config.tokens.map((t) => t.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(config.tokens.map((t) => t.index)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     for (const t of config.tokens) {
       expect(t.label).toBe(`TKN${t.index}`);
       expect(t.decimals).toBe(6);
@@ -53,7 +53,7 @@ describe.skipIf(!bp)("policy ids from blueprint/plutus.json", () => {
 
   it("gives every index its own policy id, the asset unit of an empty-named token", () => {
     const ids = tokens.map((t) => t.policyId);
-    expect(new Set(ids).size).toBe(10);
+    expect(new Set(ids).size).toBe(config.tokens.length);
     for (const t of tokens) {
       expect(t.policyId).toMatch(/^[0-9a-f]{56}$/);
       expect(t.unit).toBe(t.policyId);

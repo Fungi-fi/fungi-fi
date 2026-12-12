@@ -1,4 +1,4 @@
-// The devnet's test tokens (spec/devnet-tokens.md): ten fungible tokens to
+// The devnet's test tokens (spec/devnet-tokens.md): fungible tokens to
 // pair in Minswap pools, minted under the project's own `tokens` validator
 // (on-chain/validators/tokens.ak), read from the project blueprint
 // (blueprint/plutus.json) like every other consumer of on-chain code.

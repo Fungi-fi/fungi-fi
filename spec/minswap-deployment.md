@@ -22,12 +22,14 @@ of transaction:
    credentials, because batching and expired-order cancellation both withdraw
    from them.
 
-After these, the `tokens` step mints the devnet's ten test tokens to the
-liquidity wallet, ready for pools. That step is fungi-fi's, not Minswap's, and
-is specified in [`devnet-tokens.md`](devnet-tokens.md).
+After these, two steps that are fungi-fi's, not Minswap's: `tokens` mints the
+devnet's test tokens to the liquidity wallet
+([`devnet-tokens.md`](devnet-tokens.md)), and `pools` creates the starting
+pools from it, copies of the largest mainnet pools, and has the admin give each
+its mainnet fees ([`devnet-pools.md`](devnet-pools.md)).
 
 Steps, in order: `wallets`, `params`, `init`, `refs`, `stake`, `tokens`,
-`check`; `all` runs `params` to `check`. Each step skips work already recorded
+`pools`, `check`; `all` runs `params` to `check`. Each step skips work already recorded
 in `off-chain/minswap/deployed/devnet/`.
 
 ## Actors
@@ -36,10 +38,10 @@ All four wallets come from the one `MNEMONIC` in `off-chain/.env.local`.
 
 | Actor | Account | Role |
 |---|---|---|
-| Admin | 0 | Pays for every deployment transaction. Holds every non-batcher role in the global setting. Its stake key is the pool stake credential |
+| Admin | 0 | Pays for every deployment transaction. Holds every non-batcher role in the global setting, so it signs the starting pools' fee updates. Its stake key is the pool stake credential |
 | Batcher | 1 | The only whitelisted batcher. Must not place orders (Minswap's spec: users must not be the batcher) |
 | Reference holder | 2 | Owns the reference-script UTxOs. Never spends them |
-| Liquidity provider | 3 | Not part of Minswap's deployment. Holds the test tokens, creates the devnet's pools and funds trader wallets ([`devnet-tokens.md`](devnet-tokens.md)) |
+| Liquidity provider | 3 | Not part of Minswap's deployment. Holds the test tokens, creates the devnet's pools and holds their LP, and funds trader wallets ([`devnet-tokens.md`](devnet-tokens.md), [`devnet-pools.md`](devnet-pools.md)) |
 
 ## Parameters
 
