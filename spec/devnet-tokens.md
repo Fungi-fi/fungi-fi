@@ -25,7 +25,7 @@ changes how Minswap behaves: to the DEX they are ordinary native assets.
 
 | Actor | Account | Role |
 |---|---|---|
-| Liquidity provider | 3 (`holderAccount` in `devnet-tokens.json`) | Mints and burns the tokens; creates the pools; funds trader wallets. Kept apart from the admin (account 0), so that pool-fee administration and LP yield never share a wallet, as on mainnet where Minswap's fee roles and liquidity providers are different parties |
+| Liquidity provider | 3 (`holderAccount` in `devnet-tokens.json`) | Mints and burns the tokens; creates the pools; funds trader wallets ([`devnet-traders.md`](devnet-traders.md)). Kept apart from the admin (account 0), so that pool-fee administration and LP yield never share a wallet, as on mainnet where Minswap's fee roles and liquidity providers are different parties |
 
 Accounts 0 to 2 are the deployment's (`minswap-deployment.md`). Account 3
 comes from the same `MNEMONIC`. The deployment's `wallets` step funds it with

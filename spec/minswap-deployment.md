@@ -41,7 +41,10 @@ All four wallets come from the one `MNEMONIC` in `off-chain/.env.local`.
 | Admin | 0 | Pays for every deployment transaction. Holds every non-batcher role in the global setting, so it signs the starting pools' fee updates. Its stake key is the pool stake credential |
 | Batcher | 1 | The only whitelisted batcher. Must not place orders (Minswap's spec: users must not be the batcher) |
 | Reference holder | 2 | Owns the reference-script UTxOs. Never spends them |
-| Liquidity provider | 3 | Not part of Minswap's deployment. Holds the test tokens, creates the devnet's pools and holds their LP, and funds trader wallets ([`devnet-tokens.md`](devnet-tokens.md), [`devnet-pools.md`](devnet-pools.md)) |
+| Liquidity provider | 3 | Not part of Minswap's deployment. Holds the test tokens, creates the devnet's pools and holds their LP, and funds trader wallets ([`devnet-tokens.md`](devnet-tokens.md), [`devnet-pools.md`](devnet-pools.md), [`devnet-traders.md`](devnet-traders.md)) |
+
+Accounts 4 (the fungi-fi protocol wallet) and 5 to 19 (traders) are not part of
+the deployment; see [`devnet-traders.md`](devnet-traders.md).
 
 ## Parameters
 

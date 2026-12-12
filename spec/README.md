@@ -31,6 +31,9 @@ against: if the code and the spec disagree, one of them is wrong.
 - [`devnet-pools.md`](devnet-pools.md): the pools the devnet starts with,
   copies of the largest mainnet pools (prices, depth and fees), and the
   deployment step that creates them.
+- [`devnet-traders.md`](devnet-traders.md): the fungi-fi protocol wallet and
+  the trader wallets, and the transaction that hands the traders a random
+  share of the test tokens, drawn afresh for each devnet.
 - [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
   liquidity pool from any wallet, on the devnet, preprod or mainnet.
 - [`minswap-liquidity.md`](minswap-liquidity.md): adding and removing liquidity
