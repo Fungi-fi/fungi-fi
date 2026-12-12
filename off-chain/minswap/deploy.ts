@@ -8,18 +8,23 @@
 //   init     DEX initialisation tx (mint MSF + MSGS, factory + global-setting UTxOs)
 //   refs     publish the six reference scripts, one tx each; write references.json
 //   stake    register the pool-batching and expired-order-cancel stake credentials
+//   tokens   mint the initial supply of the ten test tokens to the liquidity
+//            provider (spec/devnet-tokens.md; same as `minswap/tokens.ts mint --submit`)
 //   check    verify the deployment on chain
-//   all      params → init → refs → stake → check
+//   all      params → init → refs → stake → tokens → check
 //
 // Output goes to off-chain/minswap/deployed/devnet/, in the same file shapes as
 // vendor/minswap-dex-v2/deployed/<network>/ (params.json, script.json,
-// references.json) plus state.json for our own bookkeeping.
+// references.json) plus state.json for our own bookkeeping, and tokens.json for
+// the test tokens.
 //
 // Wallets all come from MNEMONIC (off-chain/.env.local):
 //   account 0  admin       pays for the deployment; admin and fee roles in the global setting;
 //                          its stake key is the pool stake credential
 //   account 1  batcher     the only whitelisted batcher; must not place orders
 //   account 2  ref holder  owns the reference-script UTxOs; never spend from it
+//   account 3  liquidity   holds the test tokens; creates the pools and hands tokens to
+//              provider    trader wallets (the account is set in devnet-tokens.json)
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -45,6 +50,19 @@ import {
   type MinswapParams,
   type ScriptName,
 } from "./scripts.js";
+import {
+  TOKEN_LEDGER,
+  buildTokenMintTx,
+  checkLedgerPolicies,
+  deriveTokens,
+  initialMints,
+  loadLedger,
+  loadProjectBlueprint,
+  loadTokenConfig,
+  mintedOf,
+  recordMint,
+  saveLedger,
+} from "./test-tokens.js";
 import {
   buildInitTx,
   buildReferenceScriptTx,
@@ -102,6 +120,8 @@ const read = await createProviderClient(env);
 const admin = read.withSeed({ mnemonic: env.mnemonic, accountIndex: 0 });
 const batcher = read.withSeed({ mnemonic: env.mnemonic, accountIndex: 1 });
 const refHolder = read.withSeed({ mnemonic: env.mnemonic, accountIndex: 2 });
+const tokenConfig = loadTokenConfig();
+const liquidity = read.withSeed({ mnemonic: env.mnemonic, accountIndex: tokenConfig.holderAccount });
 type Wallet = typeof admin;
 
 const paymentKeyHash = async (w: Wallet) =>
@@ -131,17 +151,26 @@ async function confirm(label: string, hash: TransactionHash.TransactionHash) {
 
 // ---------- steps ----------
 
+// ADA for the ADA side of the devnet pools and for fees.
+const LIQUIDITY_ADA = 50_000;
+
+// Two faucet UTxOs: a small one that can serve as collateral, and one for fees.
+async function fund(w: Wallet, ada: number) {
+  const addr = await bech(w);
+  await topupOnDevnet(env.provider, addr, 10);
+  await topupOnDevnet(env.provider, addr, ada);
+  return addr;
+}
+
 async function wallets() {
   const all = [
     ["admin", admin, 10_000],
     ["batcher", batcher, 1_000],
     ["ref holder", refHolder, 10],
+    ["liquidity", liquidity, LIQUIDITY_ADA],
   ] as const;
   for (const [name, w, ada] of all) {
-    const addr = await bech(w);
-    // Two faucet UTxOs: a small one that can serve as collateral, and one for fees.
-    await topupOnDevnet(env.provider, addr, 10);
-    await topupOnDevnet(env.provider, addr, ada);
+    const addr = await fund(w, ada);
     console.log(`${name.padEnd(10)} ${addr}\n           payment key hash ${await paymentKeyHash(w)}`);
   }
   console.log(`\nadmin stake key hash (pool stake credential): ${await stakeKeyHash(admin)}`);
@@ -250,6 +279,38 @@ async function stake() {
   saveState(state);
 }
 
+/** The test tokens, or undefined (with a message) before the on-chain build. */
+function testTokens() {
+  const bp = loadProjectBlueprint();
+  if (!bp) {
+    console.log("blueprint/plutus.json is missing: build the on-chain component (just -f on-chain/Justfile build).");
+    return undefined;
+  }
+  return deriveTokens(bp, tokenConfig);
+}
+
+async function tokens() {
+  const all = testTokens();
+  if (!all) throw new Error("the tokens step needs the project blueprint");
+  const ledger = loadLedger();
+  checkLedgerPolicies(ledger, all);
+  const changes = initialMints(all, ledger);
+  if (changes.length === 0) return console.log(`every test token is already minted (${TOKEN_LEDGER})`);
+  // A deployment made before the liquidity wallet existed has never funded it.
+  if ((await liquidity.getWalletUtxos()).length === 0) {
+    console.log(`liquidity wallet ${await fund(liquidity, LIQUIDITY_ADA)}: funded from the faucet`);
+    // Wait for the indexer to see the faucet outputs before selecting inputs.
+    for (let i = 0; i < 30 && (await liquidity.getWalletUtxos()).length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 2_000));
+    }
+  }
+  const built = await buildTokenMintTx(liquidity, changes);
+  const hex = await confirm(`mint ${changes.length} test tokens`, await built.signAndSubmit());
+  const holder = { account: tokenConfig.holderAccount, address: await bech(liquidity) };
+  saveLedger(recordMint(ledger ?? { holder, tokens: {} }, changes, hex));
+  console.log(`wrote ${TOKEN_LEDGER}`);
+}
+
 async function check() {
   const d = loadDeployment();
   const state = loadState();
@@ -306,15 +367,32 @@ async function check() {
       `${label} stake credential ${stakeAddr}${registered === undefined ? `: ${JSON.stringify(acct)}` : ""}`,
     );
   }
+
+  // Test tokens: each recorded token's net supply is still in the liquidity
+  // wallet, or has left it (pools, traders), which is reported rather than failed.
+  const all = testTokens();
+  const ledger = loadLedger();
+  if (!all) report("SKIP", "test tokens: no project blueprint");
+  else if (!ledger) report("FAIL", `test tokens: not minted (no ${TOKEN_LEDGER})`);
+  else {
+    checkLedgerPolicies(ledger, all);
+    const utxos = await read.getUtxos(await liquidity.address());
+    for (const t of all) {
+      const minted = mintedOf(ledger, t.index);
+      const held = utxos.reduce((s, u) => s + Assets.getByUnit(u.assets, t.unit), 0n);
+      if (!ledger.tokens[String(t.index)]) report("FAIL", `test token ${t.index} ${t.label}: not minted`);
+      else report("OK", `test token ${t.index} ${t.label} ${t.policyId}: minted ${minted}, liquidity wallet holds ${held}`);
+    }
+  }
   if (!ok) process.exit(1);
 }
 
 // ---------- dispatch ----------
 
-const steps: Record<string, () => Promise<unknown>> = { wallets, params, init, refs, stake, check };
+const steps: Record<string, () => Promise<unknown>> = { wallets, params, init, refs, stake, tokens, check };
 const step = process.argv[2] ?? "";
 if (step === "all") {
-  for (const s of ["params", "init", "refs", "stake", "check"]) {
+  for (const s of ["params", "init", "refs", "stake", "tokens", "check"]) {
     console.log(`\n== ${s}`);
     await steps[s]!();
   }

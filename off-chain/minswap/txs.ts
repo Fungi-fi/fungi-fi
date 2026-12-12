@@ -8,7 +8,8 @@
 //   buildInitTx               DEX initialisation: mint MSF + MSGS, create the
 //                             factory and global-setting UTxOs
 //   buildReferenceScriptTx    publish one script as a reference script
-//   buildStakeRegistrationTx  register script stake credentials (legacy cert)
+//   buildStakeRegistrationTx  register script stake credentials (legacy cert;
+//                             sign and submit with signAndSubmitTx)
 //   buildCreatePoolTx         create a liquidity pool (any wallet; spec 3.4.2 and
 //                             spec/minswap-create-pool.md)
 //   buildOrderTx              place a swap, deposit or withdraw order (any wallet)
@@ -189,15 +190,21 @@ export const stakeScripts = (d: MinswapDeployment) => [
  * because these are Plutus V2 scripts: V2 cannot see Conway certificates, so
  * the Conway `reg_cert` (tag 7, which must be witnessed) is not an option.
  *
- * Evolution SDK 0.5.19's `registerStakeLegacy` insists on a redeemer for a
- * script credential, and a redeemer would make the ledger run the script on a
- * certificate. So the transaction is built with key-hash placeholders carrying
- * the same 28 bytes, then the credentials are switched to script hashes before
- * signing. Only the credential's tag changes: the size, deposit and fee are the
- * same, and neither kind of legacy registration needs a witness.
+ * Evolution SDK 0.5.19 can't build this directly. Its `registerStakeLegacy`
+ * insists on a redeemer for a script credential, and a redeemer would make the
+ * ledger run the script on a certificate. Its balancer also counts no deposit
+ * for a legacy registration, although the ledger charges `keyDeposit` for one
+ * (devnet run: "ValueNotConservedUTxO", 4 ADA short for two certificates).
  *
- * Returns the patched transaction; sign it with `client.signTx` and submit it
- * (see `signAndSubmitTx`).
+ * So the transaction is built with Conway `reg_cert` placeholders on key-hash
+ * credentials carrying the same 28 bytes: a key-hash `reg_cert` needs no
+ * redeemer, and the balancer reserves its `coin`, the same `keyDeposit` the
+ * legacy certificate costs. Before signing, each placeholder is replaced by a
+ * legacy `stake_registration` of the script hash. That certificate is a few
+ * bytes shorter (no coin field), so the fee is overpaid by a few hundred
+ * lovelace and stays valid; inputs, outputs and the deposit total don't change.
+ *
+ * Returns the patched transaction; sign and submit it with `signAndSubmitTx`.
  */
 export async function buildStakeRegistrationTx(
   client: Client.SigningClient,
@@ -205,7 +212,7 @@ export async function buildStakeRegistrationTx(
 ) {
   let builder = client.newTx();
   for (const h of scriptHashes) {
-    builder = builder.registerStakeLegacy({ stakeCredential: KeyHash.fromHex(h) });
+    builder = builder.registerStake({ stakeCredential: KeyHash.fromHex(h) });
   }
   const tx = await (await builder.build()).toTransaction();
 
@@ -214,7 +221,7 @@ export async function buildStakeRegistrationTx(
   const wanted = new Set(scriptHashes.map((h) => h.toLowerCase()));
   let switched = 0;
   const patched = certs.map((c) => {
-    if (c._tag !== "StakeRegistration" || c.stakeCredential._tag !== "KeyHash") return c;
+    if (c._tag !== "RegCert" || c.stakeCredential._tag !== "KeyHash") return c;
     const hex = KeyHash.toHex(c.stakeCredential);
     if (!wanted.has(hex)) return c;
     switched++;
@@ -912,9 +919,13 @@ export async function buildWithdrawFeeSharingTx(
   return { built, plan };
 }
 
-/** Sign a raw transaction with the client's wallet and submit it. */
+/**
+ * Sign a raw transaction with the client's wallet and submit it. A seed wallet
+ * adds its payment-key witness only for inputs it finds in `utxos`, so the
+ * wallet's UTxOs are passed in (without them: "MissingVKeyWitnessesUTXOW").
+ */
 export async function signAndSubmitTx(client: Client.SigningClient, tx: Transaction.Transaction) {
-  const witnesses = await client.signTx(tx);
+  const witnesses = await client.signTx(tx, { utxos: await client.getWalletUtxos() });
   const signed = Transaction.addVKeyWitnesses(tx, witnesses.vkeyWitnesses ?? []);
   return client.submitTx(signed);
 }
