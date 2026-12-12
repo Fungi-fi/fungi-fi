@@ -1,0 +1,617 @@
+{
+  "network": "mainnet",
+  "fetchedAt": "2026-12-11T22:42:34.858Z",
+  "source": "https://api.koios.rest/api/v1",
+  "globalSetting": {
+    "utxo": "0dc17712e37a4e741767db2f90d4ffbf69faf88b9bed4c47864f7bd912924bea#0",
+    "batchers": [
+      {
+        "type": "Signature",
+        "hash": "5b7e23228dba75595645fc357d0f97ba258cfccfff5d588d4bb9165b"
+      }
+    ],
+    "poolFeeUpdater": {
+      "type": "Signature",
+      "hash": "ac1871003b670526048af46deffac5aa1e40043652771d58cf210be8"
+    },
+    "feeSharingTaker": {
+      "type": "Signature",
+      "hash": "ac1871003b670526048af46deffac5aa1e40043652771d58cf210be8"
+    },
+    "poolStakeKeyUpdater": {
+      "type": "Signature",
+      "hash": "c4121a88897f44e5da27899320861e020e2977b34f6b2c8afaa6f3c3"
+    },
+    "poolDynamicFeeUpdater": {
+      "type": "Signature",
+      "hash": "25af0fc61d7285b51293a67742b588e3a6e6ad20a1b7ff5dd3379587"
+    },
+    "admin": {
+      "type": "SpendScript",
+      "hash": "4abd7063ce15ef6b959630a16dc5df3b56db667ee6c9c539c2511f2a"
+    }
+  },
+  "pools": {
+    "count": 3519,
+    "feeTiers": [
+      {
+        "value": "30/30",
+        "count": 1790
+      },
+      {
+        "value": "100/100",
+        "count": 598
+      },
+      {
+        "value": "5/5",
+        "count": 216
+      },
+      {
+        "value": "300/300",
+        "count": 207
+      },
+      {
+        "value": "200/200",
+        "count": 203
+      },
+      {
+        "value": "2000/2000",
+        "count": 75
+      },
+      {
+        "value": "1000/1000",
+        "count": 55
+      },
+      {
+        "value": "1500/1500",
+        "count": 49
+      },
+      {
+        "value": "500/500",
+        "count": 46
+      },
+      {
+        "value": "50/50",
+        "count": 45
+      },
+      {
+        "value": "490/490",
+        "count": 37
+      },
+      {
+        "value": "900/900",
+        "count": 18
+      },
+      {
+        "value": "150/150",
+        "count": 18
+      },
+      {
+        "value": "10/10",
+        "count": 16
+      },
+      {
+        "value": "600/600",
+        "count": 16
+      },
+      {
+        "value": "400/400",
+        "count": 14
+      },
+      {
+        "value": "75/75",
+        "count": 14
+      },
+      {
+        "value": "60/60",
+        "count": 14
+      },
+      {
+        "value": "700/700",
+        "count": 12
+      },
+      {
+        "value": "80/80",
+        "count": 6
+      },
+      {
+        "value": "25/25",
+        "count": 6
+      },
+      {
+        "value": "125/125",
+        "count": 5
+      },
+      {
+        "value": "70/70",
+        "count": 5
+      },
+      {
+        "value": "40/40",
+        "count": 4
+      },
+      {
+        "value": "800/800",
+        "count": 4
+      },
+      {
+        "value": "250/250",
+        "count": 3
+      },
+      {
+        "value": "130/130",
+        "count": 3
+      },
+      {
+        "value": "350/350",
+        "count": 2
+      },
+      {
+        "value": "12/12",
+        "count": 2
+      },
+      {
+        "value": "15/15",
+        "count": 2
+      },
+      {
+        "value": "20/20",
+        "count": 2
+      },
+      {
+        "value": "69/69",
+        "count": 2
+      },
+      {
+        "value": "1200/1200",
+        "count": 2
+      },
+      {
+        "value": "30/100",
+        "count": 2
+      },
+      {
+        "value": "599/599",
+        "count": 1
+      },
+      {
+        "value": "45/45",
+        "count": 1
+      },
+      {
+        "value": "1900/1900",
+        "count": 1
+      },
+      {
+        "value": "180/180",
+        "count": 1
+      },
+      {
+        "value": "40/65",
+        "count": 1
+      },
+      {
+        "value": "190/190",
+        "count": 1
+      },
+      {
+        "value": "1100/1100",
+        "count": 1
+      },
+      {
+        "value": "7/7",
+        "count": 1
+      },
+      {
+        "value": "9/9",
+        "count": 1
+      },
+      {
+        "value": "23/23",
+        "count": 1
+      },
+      {
+        "value": "35/35",
+        "count": 1
+      },
+      {
+        "value": "222/222",
+        "count": 1
+      },
+      {
+        "value": "30/300",
+        "count": 1
+      },
+      {
+        "value": "200/400",
+        "count": 1
+      },
+      {
+        "value": "100/200",
+        "count": 1
+      },
+      {
+        "value": "300/10",
+        "count": 1
+      },
+      {
+        "value": "125/100",
+        "count": 1
+      },
+      {
+        "value": "150/250",
+        "count": 1
+      },
+      {
+        "value": "10/300",
+        "count": 1
+      },
+      {
+        "value": "110/110",
+        "count": 1
+      },
+      {
+        "value": "169/169",
+        "count": 1
+      },
+      {
+        "value": "125/300",
+        "count": 1
+      },
+      {
+        "value": "2000/5",
+        "count": 1
+      },
+      {
+        "value": "200/500",
+        "count": 1
+      },
+      {
+        "value": "110/5",
+        "count": 1
+      },
+      {
+        "value": "150/125",
+        "count": 1
+      }
+    ],
+    "feeSharing": [
+      {
+        "value": "1666",
+        "count": 3494
+      },
+      {
+        "value": "3666",
+        "count": 21
+      },
+      {
+        "value": "5000",
+        "count": 3
+      },
+      {
+        "value": "3333",
+        "count": 1
+      }
+    ],
+    "dynamicFeeAllowed": 0,
+    "unreadable": [],
+    "sampled": [
+      {
+        "label": "ADA/NIGHT",
+        "lpName": "e74c52975908a612d5ce68327040d449aae99f8b463bb6de046a1b23c5713169",
+        "utxo": "9b3c65ee8dd3e3d398879ec58fd3e3ec839ff1943e70f4047e9cf3b751606070#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa",
+          "tokenName": "4e49474854"
+        },
+        "feeA": "30",
+        "feeB": "30",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "5344206243334",
+        "reserveB": "16832341402924",
+        "totalLiquidity": "4698820378983",
+        "protocolBalanceA": "33152978",
+        "protocolBalanceB": "114316793"
+      },
+      {
+        "label": "ADA/MIN",
+        "lpName": "82e2b1fd27a7712a1a9cf750dfbea1a5778611b20e06dd6a611df7a643f8cb75",
+        "utxo": "d9309fb8be307996831585cc2650256103429db388de1f159b161aec99d9b347#2",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6",
+          "tokenName": "4d494e"
+        },
+        "feeA": "30",
+        "feeB": "100",
+        "feeSharing": "3333",
+        "allowDynamicFee": false,
+        "reserveA": "3196645921542",
+        "reserveB": "167982664070756",
+        "totalLiquidity": "22256169449362",
+        "protocolBalanceA": "34057595",
+        "protocolBalanceB": "2048323076"
+      },
+      {
+        "label": "ADA/USDM",
+        "lpName": "7dd6988c5a86693c76aeec1ea94afa41770be0de21a775ca7a2a1eabdb6a0171",
+        "utxo": "11d50952d5935a71f4a99ae6c08a812c8fe82704b6080dbad9cde92fceec2c08#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad",
+          "tokenName": "0014df105553444d"
+        },
+        "feeA": "75",
+        "feeB": "75",
+        "feeSharing": "3666",
+        "allowDynamicFee": false,
+        "reserveA": "2444248870114",
+        "reserveB": "306214918970",
+        "totalLiquidity": "645330307644",
+        "protocolBalanceA": "17440902",
+        "protocolBalanceB": "811710"
+      },
+      {
+        "label": "ADA/USDA",
+        "lpName": "ee5cfbc5b0dc10c873a0bcc69e49b9af21b899f59337a894874c6b596c2da136",
+        "utxo": "023407f676eccc53eb92ea8e65fdf0a1deb29f988ddbd92e8db2525c4a83f103#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456",
+          "tokenName": "55534441"
+        },
+        "feeA": "30",
+        "feeB": "30",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "2220092494429",
+        "reserveB": "277745376775",
+        "totalLiquidity": "701807595037",
+        "protocolBalanceA": "10261378",
+        "protocolBalanceB": "2188523"
+      },
+      {
+        "label": "ADA/SNEK",
+        "lpName": "2ffadbb87144e875749122e0bbb9f535eeaa7f5660c6c4a91bcc4121e477f08d",
+        "utxo": "551bdfb5750e080f88b125530b42b5c389fec6dcb4fd83063e55ea912a2978c1#2",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "279c909f348e533da5808898f87f9a14bb2c3dfbbacccd631d927a3f",
+          "tokenName": "534e454b"
+        },
+        "feeA": "100",
+        "feeB": "100",
+        "feeSharing": "3666",
+        "allowDynamicFee": false,
+        "reserveA": "1954016916508",
+        "reserveB": "731166747",
+        "totalLiquidity": "25132757221",
+        "protocolBalanceA": "13130627",
+        "protocolBalanceB": "25742"
+      },
+      {
+        "label": "ADA/STRIKE",
+        "lpName": "73e1518e92f367fd5820ac2da1d40ab24fbca1d6cb2c28121ad92f57aff8abce",
+        "utxo": "03274ef1ec89076ea753842f697ae664f820a16265137fb2c41cffed3b3a7b21#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "f13ac4d66b3ee19a6aa0f2a22298737bd907cc95121662fc971b5275",
+          "tokenName": "535452494b45"
+        },
+        "feeA": "100",
+        "feeB": "100",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "1432241999815",
+        "reserveB": "391697087394",
+        "totalLiquidity": "443565764336",
+        "protocolBalanceA": "8454616",
+        "protocolBalanceB": "18738"
+      },
+      {
+        "label": "ADA/FLDT",
+        "lpName": "bc53f5c2a8cf3ef64081d2ec8c74333d567fc7ef271c1b97d21fdd53a2c5c889",
+        "utxo": "299655a3926ff93eedfb7c1974c11b9caf5e9f47aae9df8250583ae69ffe7482#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "577f0b1342f8f8f4aed3388b80a8535812950c7a892495c0ecdf0f1e",
+          "tokenName": "0014df10464c4454"
+        },
+        "feeA": "80",
+        "feeB": "80",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "1356695629564",
+        "reserveB": "8052872896011",
+        "totalLiquidity": "3174109175057",
+        "protocolBalanceA": "40037339",
+        "protocolBalanceB": "147573020"
+      },
+      {
+        "label": "ADA/ASCEND",
+        "lpName": "e66195788208dcd363edb600eaf2331019e3599baba645d81d61ef060c82d861",
+        "utxo": "72b6dd07139e9a78c3892c8d5906d2c5656f386c3ba64d232219cfaedf0b636c#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "eb7a93ebc321647673490810f618b548d7c24aa64d30ae342dba7076",
+          "tokenName": "0014df10415343454e44"
+        },
+        "feeA": "100",
+        "feeB": "100",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "1252861503399",
+        "reserveB": "1104216436863",
+        "totalLiquidity": "938073581341",
+        "protocolBalanceA": "34058014",
+        "protocolBalanceB": "25526521"
+      },
+      {
+        "label": "ADA/Infinity Rising",
+        "lpName": "12f550ab6b69859eeb660a8e13e7a0e71773861120346d69fc375a93cfb34b09",
+        "utxo": "13b449e3486bbd49c991f63b1561ceff51ab938ac23e0ec45fd74642ed5fd6d4#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "31bdb2d8ed6e2623e121b6db134a1491f4252b9ea87d928eb5290026",
+          "tokenName": "496e66696e69747920526973696e67"
+        },
+        "feeA": "30",
+        "feeB": "30",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "587624008325",
+        "reserveB": "95730809487556",
+        "totalLiquidity": "7358531425590",
+        "protocolBalanceA": "2492502",
+        "protocolBalanceB": "921935409"
+      },
+      {
+        "label": "ADA/IAG",
+        "lpName": "7b12f25ce8d6f424e1edbc8b61f0742fb13252605f31dc40373d6a245e8ec1d1",
+        "utxo": "c1f7e1ca522fadd336016304a18c5c7e4df82a925b9d3c1f151a4a5762331bca#1",
+        "assetA": {
+          "policyId": "",
+          "tokenName": ""
+        },
+        "assetB": {
+          "policyId": "5d16cc1a177b5d9ba9cfa9793b07e60f1fb70fea1f8aef064415d114",
+          "tokenName": "494147"
+        },
+        "feeA": "75",
+        "feeB": "75",
+        "feeSharing": "1666",
+        "allowDynamicFee": false,
+        "reserveA": "525118165780",
+        "reserveB": "3275236080328",
+        "totalLiquidity": "860220214283",
+        "protocolBalanceA": "6035993",
+        "protocolBalanceB": "31145089"
+      }
+    ]
+  },
+  "batches": {
+    "txs": [
+      "4872fa97454972a91c632f1466d8123e1f065125539754cf45e662bae3ba4671",
+      "d7e8a9371bc942472905a41f47f70789e4aa1cf4de4b821e8f09599c8aafd8c3",
+      "c2da94fef85ea34f71a4e77a2cd8556062b2dce9ed206fab339af83326478ca6",
+      "ead20bdbab49a8317f63d58cb24c65d7e146f70836e7f5dfeee64f97ef612610",
+      "73ee7ff34a715565b92c95844bcf0e84610fc973c7f4ddd26f7b988249be9e1a",
+      "96a88c3745945ef17756e2218a54ae56363b27738520ea843ed9468c24d98f98",
+      "551bdfb5750e080f88b125530b42b5c389fec6dcb4fd83063e55ea912a2978c1",
+      "7228f88de7195df23b74dd94206c51eb8511b1e2ac5cc6ad075fc1e8a83f3f0e",
+      "d9309fb8be307996831585cc2650256103429db388de1f159b161aec99d9b347",
+      "60d4421751a93445e6d7b5425d12e8e3e25cf77e018c38bd08bd1e85fb40f303",
+      "e130d602960f3db31a2ddad0f2a39f7b64b2b86487c80e518e537f1fa59327dd",
+      "023407f676eccc53eb92ea8e65fdf0a1deb29f988ddbd92e8db2525c4a83f103",
+      "7d463161f3401266754c9c6ed56833f259a451a3689e3678034ae1a84321dcc0",
+      "b0fd4e0b355c9759a8565d1c4ec3915da433144351b4511fb91508e35c3461d8",
+      "13b449e3486bbd49c991f63b1561ceff51ab938ac23e0ec45fd74642ed5fd6d4",
+      "03274ef1ec89076ea753842f697ae664f820a16265137fb2c41cffed3b3a7b21",
+      "ce50071c01354bb26d646ff00d195a37fb40657056d7aeaf45ef87531a46e63f",
+      "11d50952d5935a71f4a99ae6c08a812c8fe82704b6080dbad9cde92fceec2c08",
+      "1e9e9fa65af40717e3977faca007eff2c6cce1f1ea4199ee349107d1a27fd262",
+      "9b3c65ee8dd3e3d398879ec58fd3e3ec839ff1943e70f4047e9cf3b751606070",
+      "72b6dd07139e9a78c3892c8d5906d2c5656f386c3ba64d232219cfaedf0b636c",
+      "86cf296a472149f18d45a85f3753df5eab3a2e28206e16cd632775ee6aba8e2e",
+      "10cd35742454beb35f29fcb8d7a537848799bb75d538fbc27ef89d85280a723b",
+      "a14bcf9cc86716b8842a4372bbdd329bfacecb2ee9f92a31dd336ab7bd7b0909",
+      "40c334332155825de211b4e2d13e76cbe319b01f691ba5ffb3f0de2519a10c28",
+      "7a30db1f1de2c3df3ea95ffe06738384447bb9a25d3cf4ba8dc1e965f4d69050",
+      "751741458e664f71a15ed4dfc302825f1ad895d0f6192a4ffbc21566908e06ec",
+      "982e070a744a288e2c5cf6a2a83f6cff451b449949bb4d8a6ba2594645ade878",
+      "6705a8ac2ec32d65ba6663e069e36ce3e3dd74499b6c7c475d822132b425cd33",
+      "22221212131fb708f3d1e0df732730599ad800869809daef0b3eff00132ffea8",
+      "d9b3625d4bdee861097df435de68ad984c862b310ef503a81b770516c5e0bbeb",
+      "0c368b3fe0132ce034dec57e10da706a767e370e7f6d28bdce8a3578c66cfcbc",
+      "7b23a233f198a994f408af71dc84b1201fa68249dd7ee699b037d94de4cece5e",
+      "065c79caae58f0af1a0f3817e990f6d9b16d09e53c5821a6e33f4dcf016a1eb4",
+      "dc182b6ebbdf65d71ab6f7e4ca92849ac413305fd52975218611ad48fb0ce3ee",
+      "c1f7e1ca522fadd336016304a18c5c7e4df82a925b9d3c1f151a4a5762331bca",
+      "3d38c5ca35cb8fe912436f1cbedacf32db8b4371d88d04e38276897f48dba4b4",
+      "eb2b6088618c0049acde05a827dca991de3c2c4f339ac35e1fe11cf10ba4a2de",
+      "224b5d5133b40dada68bc97ee6e276919bc00ca0035d6e775754b9af3b142c1c",
+      "987a0e440eda2aa8a697f3cea51d1a864cb60d1d70b61a09adb571445917e5e7",
+      "1cd947b157afd0e7aeaad11cd825f69fe0bb4c366bdb8767e93ee09d645c577c"
+    ],
+    "poolsPerBatch": [
+      {
+        "value": 1,
+        "count": 24
+      },
+      {
+        "value": 3,
+        "count": 10
+      },
+      {
+        "value": 2,
+        "count": 7
+      }
+    ],
+    "volFees": [
+      {
+        "value": null,
+        "count": 68
+      }
+    ],
+    "ordersFee": [
+      {
+        "value": "2000000/2000000",
+        "count": 42
+      }
+    ],
+    "batcherIndexes": [
+      {
+        "value": "0",
+        "count": 41
+      }
+    ],
+    "poolRedeemers": [
+      {
+        "value": "Batching",
+        "count": 68
+      }
+    ],
+    "validity": {
+      "widthSlots": [
+        {
+          "value": 540,
+          "count": 41
+        }
+      ],
+      "startBeforeBlockSlots": {
+        "min": 12,
+        "median": 31,
+        "max": 111
+      }
+    }
+  }
+}

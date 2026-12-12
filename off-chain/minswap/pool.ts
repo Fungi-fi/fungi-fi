@@ -22,6 +22,12 @@ export const DEFAULT_BURN_LIQUIDITY = 10n; // default_burn_liquidity: LP locked 
 export const MIN_BASE_FEE_NUMERATOR = 5n; // 0.05%
 export const MAX_BASE_FEE_NUMERATOR = 2000n; // 20%
 export const FEE_DENOMINATOR = 10_000n;
+export const MIN_VOL_FEE_NUMERATOR = 0n; // the dynamic (volatility) fee a batcher may add
+export const MAX_VOL_FEE_NUMERATOR = 200n; // 2%
+export const MIN_TRADING_FEE_NUMERATOR = 5n; // base + vol
+export const MAX_TRADING_FEE_NUMERATOR = 2000n;
+export const MIN_FEE_SHARING_NUMERATOR = 1666n; // the protocol's cut, as a fraction of the trading fee: 16.66%
+export const MAX_FEE_SHARING_NUMERATOR = 5000n; // 50%
 export const MAX_INT64 = 9_223_372_036_854_775_807n; // LP minted on creation (pool_validation.ak)
 
 export const isAda = (a: Asset) => a.policyId === "" && a.tokenName === "";

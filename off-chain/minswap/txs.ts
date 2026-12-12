@@ -15,6 +15,9 @@
 //   buildCancelOrdersTx       cancel the wallet's own orders
 //   buildBatchTx              apply orders to a pool (whitelisted batcher only)
 //                             (spec 3.4.3, 3.4.4 and spec/minswap-liquidity.md)
+//   buildUpdatePoolFeeTx,     a pool's fee admin, each signed by its GlobalSetting
+//   buildUpdateDynamicFeeTx,  role (spec 3.4.5, 3.4.6 and spec/minswap-lp-fees.md)
+//   buildWithdrawFeeSharingTx
 import {
   Address,
   Assets,
@@ -34,6 +37,7 @@ import {
 import {
   AuthenRedeemer,
   decodeFactoryDatum,
+  decodeGlobalSetting,
   decodeGlobalSettingBatchers,
   decodeOrderDatum,
   decodePoolDatum,
@@ -54,8 +58,16 @@ import {
   type OrderExpiry,
   type OrderStep,
   type PlutusAddress,
+  type PoolAuthorizationMethod,
   type PoolDatum,
+  type UpdatePoolParametersAction,
 } from "./data.js";
+import {
+  planUpdateDynamicFee,
+  planUpdatePoolFee,
+  planWithdrawFeeSharing,
+  type PoolFeeSettings,
+} from "./fees.js";
 import {
   applyOrders,
   batchTimeApproximation,
@@ -658,12 +670,16 @@ export async function buildCancelExpiredOrdersTx(
   return { built: await tx.build(), refunds };
 }
 
-/** The GlobalSetting UTxO (authen script address, MSGS) and its batchers list. */
+/** The GlobalSetting UTxO (authen script address, MSGS), its batchers list and its roles. */
 export async function findGlobalSetting(client: UtxoReader, d: MinswapDeployment) {
   const unit = d.assets.globalSetting.policyId + d.assets.globalSetting.tokenName;
   const [utxo] = await client.getUtxosWithUnit(Address.fromBech32(d.addresses.globalSetting), unit);
   if (!utxo || utxo.datumOption?._tag !== "InlineDatum") throw new Error("global setting UTxO not found");
-  return { utxo, batchers: decodeGlobalSettingBatchers(utxo.datumOption.data) };
+  return {
+    utxo,
+    batchers: decodeGlobalSettingBatchers(utxo.datumOption.data),
+    setting: decodeGlobalSetting(utxo.datumOption.data),
+  };
 }
 
 export type BatchPlan = {
@@ -677,11 +693,12 @@ export type BatchPlan = {
  * state. `currentTime` is the batch's time approximation (needed when an order
  * has an expiry).
  */
-export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[], currentTime?: bigint): BatchPlan {
+export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[], currentTime?: bigint, volFee?: bigint): BatchPlan {
   const applied = applyOrders(
     pool.view,
     orders.map((o) => ({ datum: o.datum, value: fromAssets(o.utxo.assets) })),
     currentTime,
+    volFee,
   );
   return {
     results: applied.results.map((r, i) => ({ order: orders[i]!, ...r })),
@@ -694,10 +711,15 @@ export function planBatch(pool: PoolUtxo, orders: readonly OrderUtxo[], currentT
 
 /**
  * The batch's validity range: finite both ends and at most 10 minutes wide
- * (must_get_current_time_approximation). Its midpoint, now + 90 s, is the
- * time the validator checks order expiries against.
+ * (must_get_current_time_approximation). Minswap's mainnet batcher uses a
+ * 540-slot (9 minute) range that starts when it builds the batch: in a sample
+ * of 34 mainnet batches the start was 12 to 94 s (median 24 s) before the
+ * block (spec/minswap-lp-fees.md, calibration). We do the same, starting 20 s
+ * before `now` so a node clock a little behind ours still accepts it. The
+ * midpoint, now + 250 s, is the time the validator checks order expiries against.
  */
-export const batchValidity = (now: bigint) => ({ from: now - 60_000n, to: now + 240_000n });
+export const BATCH_VALIDITY_MS = 540_000n;
+export const batchValidity = (now: bigint) => ({ from: now - 20_000n, to: now - 20_000n + BATCH_VALIDITY_MS });
 
 /**
  * Apply swap, deposit, withdraw and zap-out orders to one pool (spec 3.4.4, single pool).
@@ -708,7 +730,7 @@ export const batchValidity = (now: bigint) => ({ from: now - 60_000n, to: now + 
  *             the batcher's own UTxOs for the fee
  * Withdrawal: 0 ADA from the pool-batching script's reward address, redeemer
  *             PoolBatchingRedeemer { batcher_index, orders_fee, input_indexes,
- *             None, [None] }; this is where the batching rules run
+ *             None, [vol fee or None] }; this is where the batching rules run
  * Signer:     the batcher's key (PAMSignature)
  * Validity:   a finite range no longer than 10 minutes; its midpoint must
  *             not be after any order's expiry
@@ -725,6 +747,8 @@ export async function buildBatchTx(
     globalSetting: UTxO.UTxO;
     batcherIndex: number;
     networkId: number;
+    /** The batch's vol fee; undefined sends None, as Minswap's mainnet batcher does. */
+    volFee?: bigint;
   },
   pool: PoolUtxo,
   orders: readonly OrderUtxo[],
@@ -732,7 +756,7 @@ export async function buildBatchTx(
   const batcher = walletKeyHash(await client.address());
   const now = BigInt(Date.now());
   const { from, to } = batchValidity(now);
-  const plan = planBatch(pool, orders, batchTimeApproximation(from, to));
+  const plan = planBatch(pool, orders, batchTimeApproximation(from, to), ctx.volFee);
 
   let tx = client
     .newTx()
@@ -748,6 +772,7 @@ export async function buildBatchTx(
         batcherIndex: BigInt(ctx.batcherIndex),
         ordersFee: plan.results.map((r) => r.fee),
         inputIndexes: plan.inputIndexes,
+        volFee: ctx.volFee,
       }),
       label: "pool batching",
     })
@@ -774,6 +799,117 @@ export async function buildBatchTx(
     autoMinUtxo: false,
   });
   return { built: await tx.build(), plan };
+}
+
+// ---------------------------------------------------------------------------
+// Pool fee admin (pool_validator.validate_pool: UpdatePoolParameters,
+// WithdrawFeeSharing; spec/minswap-lp-fees.md)
+// ---------------------------------------------------------------------------
+
+/**
+ * The key that must sign for `role`, if it is this wallet's. On mainnet and
+ * preprod every fee role is a Minswap key (calibration), so a fungi-fi wallet
+ * is refused here instead of failing at the validator.
+ */
+export function requireRoleKey(role: PoolAuthorizationMethod, roleName: string, wallet: Address.Address): KeyHash.KeyHash {
+  if (role.type !== "Signature") {
+    throw new Error(`the GlobalSetting's ${roleName} is a ${role.type} role; only key roles are supported`);
+  }
+  const me = walletKeyHash(wallet);
+  if (KeyHash.toHex(me) !== role.hash) {
+    throw new Error(`this wallet's key is not the GlobalSetting's ${roleName} (${role.hash})`);
+  }
+  return me;
+}
+
+type AdminCtx = {
+  refScripts: { pool: UTxO.UTxO };
+  globalSetting: UTxO.UTxO;
+};
+
+/**
+ * One pool, spent with an admin redeemer and recreated at the same address
+ * with an inline datum.
+ *
+ * Reference:  GlobalSetting UTxO; pool script
+ * Inputs:     the pool UTxO and the signer's own (key-address) UTxOs only:
+ *             has_only_pool_and_author refuses any other script input
+ * Signer:     the role's key (PAMSignature)
+ * Mint:       none
+ * Outputs:    the pool output (exact value, inline datum), then change
+ */
+async function buildPoolAdminTx(
+  client: Client.SigningClient,
+  ctx: AdminCtx,
+  signer: KeyHash.KeyHash,
+  pool: PoolUtxo,
+  redeemer: Data.Data,
+  label: string,
+  out: { datum: PoolDatum; value: Value },
+) {
+  return client
+    .newTx()
+    .readFrom({ referenceInputs: [ctx.globalSetting, ctx.refScripts.pool] })
+    .collectFrom({ inputs: [pool.utxo], redeemer, label })
+    .addSigner({ keyHash: signer })
+    .payToAddress({
+      address: pool.utxo.address,
+      assets: toAssets(out.value),
+      datum: new InlineDatum.InlineDatum({ data: poolDatum(out.datum) }),
+      autoMinUtxo: false, // the validator checks the value exactly
+    })
+    .build();
+}
+
+const UPDATE_ROLES: Record<Exclude<UpdatePoolParametersAction, "UpdatePoolStakeCredential">, keyof GlobalSetting> = {
+  UpdatePoolFee: "poolFeeUpdater",
+  UpdateDynamicFee: "poolDynamicFeeUpdater",
+};
+
+/** UpdatePoolFee (spec 3.4.5): new base fees and fee sharing; value unchanged. */
+export async function buildUpdatePoolFeeTx(
+  client: Client.SigningClient,
+  ctx: AdminCtx & { setting: GlobalSetting },
+  pool: PoolUtxo,
+  settings: PoolFeeSettings,
+) {
+  const signer = requireRoleKey(ctx.setting.poolFeeUpdater, UPDATE_ROLES.UpdatePoolFee, await client.address());
+  const datum = planUpdatePoolFee(pool.view.datum, settings);
+  const value = fromAssets(pool.utxo.assets);
+  const built = await buildPoolAdminTx(client, ctx, signer, pool, PoolRedeemer.UpdatePoolParameters("UpdatePoolFee"), "pool: UpdatePoolFee", { datum, value });
+  return { built, datum };
+}
+
+/** UpdateDynamicFee (spec 3.4.5): only allow_dynamic_fee changes; value unchanged. */
+export async function buildUpdateDynamicFeeTx(
+  client: Client.SigningClient,
+  ctx: AdminCtx & { setting: GlobalSetting },
+  pool: PoolUtxo,
+  allow: boolean,
+) {
+  const signer = requireRoleKey(ctx.setting.poolDynamicFeeUpdater, UPDATE_ROLES.UpdateDynamicFee, await client.address());
+  const datum = planUpdateDynamicFee(pool.view.datum, allow);
+  const value = fromAssets(pool.utxo.assets);
+  const built = await buildPoolAdminTx(client, ctx, signer, pool, PoolRedeemer.UpdatePoolParameters("UpdateDynamicFee"), "pool: UpdateDynamicFee", { datum, value });
+  return { built, datum };
+}
+
+/**
+ * WithdrawFeeSharing (spec 3.4.6): the pool keeps its datum and loses the
+ * whole protocol balance, which goes to the signer as change.
+ */
+export async function buildWithdrawFeeSharingTx(
+  client: Client.SigningClient,
+  ctx: AdminCtx & { setting: GlobalSetting },
+  pool: PoolUtxo,
+) {
+  const signer = requireRoleKey(ctx.setting.feeSharingTaker, "feeSharingTaker", await client.address());
+  const plan = planWithdrawFeeSharing(pool.view, fromAssets(pool.utxo.assets));
+  const built = await buildPoolAdminTx(client, ctx, signer, pool, PoolRedeemer.WithdrawFeeSharing(), "pool: WithdrawFeeSharing", {
+    datum: pool.view.datum,
+    value: plan.poolOutValue,
+  });
+  return { built, plan };
 }
 
 /** Sign a raw transaction with the client's wallet and submit it. */

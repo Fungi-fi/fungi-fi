@@ -22,7 +22,17 @@
 // Pure: no wallet, no network. Values are Records keyed by unit ("lovelace" or
 // policyId + tokenName hex), which Assets.fromRecord turns into Assets.
 import type { Asset, OrderDatum, PoolDatum } from "./data.js";
-import { calculateSqrt, FEE_DENOMINATOR, isAda, MIN_POOL_ADA, unitOf } from "./pool.js";
+import {
+  calculateSqrt,
+  FEE_DENOMINATOR,
+  isAda,
+  MAX_TRADING_FEE_NUMERATOR,
+  MAX_VOL_FEE_NUMERATOR,
+  MIN_POOL_ADA,
+  MIN_TRADING_FEE_NUMERATOR,
+  MIN_VOL_FEE_NUMERATOR,
+  unitOf,
+} from "./pool.js";
 
 export type Value = Record<string, bigint>;
 
@@ -54,6 +64,26 @@ export const sameValue = (x: Value, y: Value) => {
 export function amountOut(reserveIn: bigint, reserveOut: bigint, amountIn: bigint, tradingFeeNumerator: bigint): bigint {
   const inWithFee = (FEE_DENOMINATOR - tradingFeeNumerator) * amountIn;
   return floorDiv(inWithFee * reserveOut, FEE_DENOMINATOR * reserveIn + inWithFee);
+}
+
+/**
+ * pool_validation.get_trading_fee_numerator: the fee a batch charges on one
+ * side. The batcher's vol fee counts only when the pool allows a dynamic fee;
+ * otherwise it is ignored unchecked. The result must stay in [5, 2000]: the
+ * validator fails the batch rather than capping it.
+ */
+export function effectiveTradingFee(baseFee: bigint, volFee: bigint | undefined, allowDynamicFee: boolean): bigint {
+  let fee = baseFee;
+  if (allowDynamicFee && volFee !== undefined) {
+    if (volFee < MIN_VOL_FEE_NUMERATOR || volFee > MAX_VOL_FEE_NUMERATOR) {
+      throw new Error(`vol fee ${volFee} must be in ${MIN_VOL_FEE_NUMERATOR}..${MAX_VOL_FEE_NUMERATOR}`);
+    }
+    fee += volFee;
+  }
+  if (fee < MIN_TRADING_FEE_NUMERATOR || fee > MAX_TRADING_FEE_NUMERATOR) {
+    throw new Error(`trading fee ${fee} must be in ${MIN_TRADING_FEE_NUMERATOR}..${MAX_TRADING_FEE_NUMERATOR}`);
+  }
+  return fee;
 }
 
 /** calculate_earned_fee_in: the fee-sharing cut of a swap input, which stays in the pool's value but leaves its datum reserve. */
@@ -243,9 +273,11 @@ export type SwapPlan = {
  * output back.
  *
  * The estimate uses the pool's base fee, which is what a batch charges when its
- * redeemer carries no volatility fee (vol_fees = [None], as fungi-fi's batcher
- * sends). A pool with allow_dynamic_fee lets the batcher add up to
- * max_vol_fee_numerator (2%), so slippage should cover that on such pools.
+ * redeemer carries no volatility fee (vol_fees = [None]: what Minswap's mainnet
+ * and preprod batchers send, and fungi-fi's batcher by default). A pool with
+ * allow_dynamic_fee lets the batcher add up to max_vol_fee_numerator (2%), so
+ * slippage should cover that on such pools; no mainnet pool allows it today
+ * (spec/minswap-lp-fees.md, calibration).
  */
 export function planSwap(
   pool: PoolView,
@@ -639,7 +671,8 @@ export function batchTimeApproximation(from: bigint, to: bigint): bigint {
 }
 
 /**
- * Apply orders in processing order, each taking its full max batcher fee.
+ * Apply orders in processing order, each taking its full max batcher fee
+ * (what Minswap's mainnet batcher does: spec/minswap-lp-fees.md, calibration).
  * Returns each order's output and the pool output's exact value and datum.
  * The validator requires the pool's LP balance to move opposite to
  * total_liquidity, and every other datum field to stay the same.
@@ -647,11 +680,16 @@ export function batchTimeApproximation(from: bigint, to: bigint): bigint {
  * `currentTime` is the batch's time approximation; an order whose expiry is
  * before it fails the whole batch on chain, so it is refused here. Orders
  * with an expiry need it.
+ *
+ * `volFee` is the batch redeemer's vol fee (None if undefined). It is added to
+ * both sides' base fee only if the pool allows a dynamic fee, and the
+ * protocol's cut is taken on the combined fee, as on chain.
  */
 export function applyOrders(
   view: PoolView,
   orders: readonly { datum: OrderDatum; value: Value }[],
   currentTime?: bigint,
+  volFee?: bigint,
 ) {
   if (orders.length === 0) throw new Error("no orders to batch");
   for (const o of orders) {
@@ -667,8 +705,8 @@ export function applyOrders(
     assetA: view.datum.assetA,
     assetB: view.datum.assetB,
     lpAsset: view.lpAsset,
-    feeA: view.datum.baseFeeANumerator,
-    feeB: view.datum.baseFeeBNumerator,
+    feeA: effectiveTradingFee(view.datum.baseFeeANumerator, volFee, view.datum.allowDynamicFee),
+    feeB: effectiveTradingFee(view.datum.baseFeeBNumerator, volFee, view.datum.allowDynamicFee),
     feeSharing: view.datum.feeSharingNumerator,
   };
   let state = view.state;

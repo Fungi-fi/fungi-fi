@@ -5,7 +5,12 @@
 //
 // Commands:
 //   pool <assetX> <assetY>
-//            show the pool: reserves, LP in circulation, fee
+//            show the pool: reserves (datum and value), LP in circulation,
+//            fees, the protocol's unwithdrawn cut and the growth index
+//   position <assetX> <assetY> [--account N] [--save FILE] [--since FILE]
+//            the wallet's LP in the pool and what it is worth now; --save
+//            writes a reading of the pool, --since reports the fee yield
+//            since such a reading (spec/minswap-lp-fees.md)
 //   swap <assetIn> <amountIn> <assetOut> [order options]
 //            place a swap order (SwapExactIn): pay exactly amountIn, receive
 //            at least the quote less slippage
@@ -22,11 +27,14 @@
 //   cancel-expired [<txHash#index>…] [--account N] [--submit]
 //            return expired orders to their owners; anyone may, keeping up to
 //            each order's max tip. With no orders named: the wallet's own.
-//   batch <assetX> <assetY> [<txHash#index>…] [--account N] [--submit]
+//   batch <assetX> <assetY> [<txHash#index>…] [--vol-fee N] [--account N] [--submit]
 //            apply pending swap/deposit/withdraw/zap-out orders to the pool.
 //            Only a batcher listed in the deployment's GlobalSetting can do
 //            this: on the devnet that is MNEMONIC account 1 (the default
 //            here); on preprod and mainnet it is Minswap's batchers.
+//            --vol-fee N sends Some(N) as the batch's vol fee (counts only if
+//            the pool allows a dynamic fee); without it, None, which is what
+//            Minswap's mainnet batcher sends (calibration).
 //
 // Order options: [--slippage PCT (default 1)] [--max-batcher-fee LOVELACE
 // (default 2000000)] [--output-ada LOVELACE (default 2000000)] [--killable]
@@ -36,9 +44,12 @@
 // the order script and a batcher fills it against the pool. On preprod and
 // mainnet nothing is submitted without --submit (a dry run prints the plan);
 // on the devnet it is submitted.
+import { readFileSync, writeFileSync } from "node:fs";
+
 import {
   Address,
   Assets,
+  Data,
   KeyHash,
   ScriptHash,
   TransactionHash,
@@ -54,7 +65,7 @@ import {
   parseOutRefArg,
   setupMinswap,
 } from "./cli-common.js";
-import type { Asset, OrderExpiry, OrderStep } from "./data.js";
+import { decodePoolDatum, poolDatum, type Asset, type OrderExpiry, type OrderStep } from "./data.js";
 import {
   batchTimeApproximation,
   DEFAULT_MAX_BATCHER_FEE,
@@ -66,6 +77,15 @@ import {
   planZapOut,
   type Value,
 } from "./liquidity.js";
+import {
+  annualise,
+  circulatingLp,
+  feeGrowth,
+  GROWTH_SCALE,
+  growthIndex,
+  lpPosition,
+  protocolFeeBalance,
+} from "./fees.js";
 import { fetchReferenceScripts, type OutRef } from "./network.js";
 import { FEE_DENOMINATOR, lpAssetName, sortPair, unitOf } from "./pool.js";
 import {
@@ -84,7 +104,7 @@ import {
 
 // ---------- arguments ----------
 
-const COMMANDS = ["pool", "swap", "deposit", "withdraw", "zap-out", "orders", "cancel", "cancel-expired", "batch"] as const;
+const COMMANDS = ["pool", "position", "swap", "deposit", "withdraw", "zap-out", "orders", "cancel", "cancel-expired", "batch"] as const;
 
 const argv = process.argv.slice(2);
 const { flag, has } = argParser(argv);
@@ -96,6 +116,9 @@ const maxBatcherFeeArg = flag("max-batcher-fee");
 const outputAdaArg = flag("output-ada");
 const expiresInArg = flag("expires-in");
 const maxTipArg = flag("max-tip");
+const volFeeArg = flag("vol-fee");
+const saveArg = flag("save");
+const sinceArg = flag("since");
 const [command, ...rest] = argv;
 
 function usage(msg?: string): never {
@@ -103,6 +126,7 @@ function usage(msg?: string): never {
   console.error(
     [
       "usage: npx tsx minswap/liquidity-orders.ts pool <assetX> <assetY>",
+      "       npx tsx minswap/liquidity-orders.ts position <assetX> <assetY> [--account N] [--save FILE] [--since FILE]",
       "       npx tsx minswap/liquidity-orders.ts swap <assetIn> <amountIn> <assetOut> [order options]",
       "       npx tsx minswap/liquidity-orders.ts deposit <assetX> <amountX> <assetY> <amountY> [order options]",
       "       npx tsx minswap/liquidity-orders.ts withdraw <assetX> <assetY> <lpAmount|all> [order options]",
@@ -110,7 +134,7 @@ function usage(msg?: string): never {
       "       npx tsx minswap/liquidity-orders.ts orders [--account N]",
       "       npx tsx minswap/liquidity-orders.ts cancel <txHash#index>... [--account N] [--submit]",
       "       npx tsx minswap/liquidity-orders.ts cancel-expired [<txHash#index>...] [--account N] [--submit]",
-      "       npx tsx minswap/liquidity-orders.ts batch <assetX> <assetY> [<txHash#index>...] [--account N] [--submit]",
+      "       npx tsx minswap/liquidity-orders.ts batch <assetX> <assetY> [<txHash#index>...] [--vol-fee N] [--account N] [--submit]",
       "order options: [--slippage PCT] [--max-batcher-fee LOVELACE] [--output-ada LOVELACE] [--killable]",
       "               [--expires-in MINUTES [--max-tip LOVELACE]] [--account N] [--submit]",
       "assets: ada, or <policyId>.<tokenNameHex>; amounts in the smallest unit",
@@ -188,17 +212,81 @@ async function submit(built: { signAndSubmit: () => Promise<TransactionHash.Tran
 
 // ---------- commands ----------
 
+const fmtFee = (n: bigint) => `${n}/${FEE_DENOMINATOR} (${(Number(n) / 100).toFixed(2)}%)`;
+const fmtIndex = (g: bigint) => (Number(g) / Number(GROWTH_SCALE)).toFixed(12);
+
 async function showPool() {
   const pool = await poolFor(asset(rest[0]), asset(rest[1]));
   const v = pool.view.datum;
+  const st = pool.view.state;
+  const bal = protocolFeeBalance(pool.view);
+  const per = lpPosition(v, v.totalLiquidity < 1_000_000n ? v.totalLiquidity : 1_000_000n);
   out("network", network);
   out("pool UTxO", ref(pool.utxo));
   out("address", Address.toBech32(pool.utxo.address));
-  out("A", `${fmtAsset(v.assetA)}  reserve ${v.reserveA}`);
-  out("B", `${fmtAsset(v.assetB)}  reserve ${v.reserveB}`);
+  out("A", `${fmtAsset(v.assetA)}  LP reserve ${v.reserveA}  (in value ${st.valueReserveA})`);
+  out("B", `${fmtAsset(v.assetB)}  LP reserve ${v.reserveB}  (in value ${st.valueReserveB})`);
   out("LP token", unitOf(pool.view.lpAsset));
-  out("LP circulating", v.totalLiquidity);
-  out("fee", `${v.baseFeeANumerator}/${FEE_DENOMINATOR} (A), ${v.baseFeeBNumerator}/${FEE_DENOMINATOR} (B)`);
+  out("LP total", `${v.totalLiquidity} (${circulatingLp(v)} circulating, 10 locked at creation)`);
+  out("trading fee", `A→B ${fmtFee(v.baseFeeANumerator)}, B→A ${fmtFee(v.baseFeeBNumerator)}`);
+  out(
+    "fee sharing",
+    v.feeSharingNumerator === undefined
+      ? "None: LPs keep the whole trading fee"
+      : `${v.feeSharingNumerator}/${FEE_DENOMINATOR} of the trading fee goes to the protocol`,
+  );
+  out("dynamic fee", v.allowDynamicFee ? "allowed: a batcher may add up to 2%" : "not allowed");
+  out("protocol cut", `A ${bal.a}, B ${bal.b} (in the value, not owned by LPs; WithdrawFeeSharing takes it)`);
+  out("growth index", `${fmtIndex(growthIndex(v))} (sqrt(reserve A · reserve B) / LP total)`);
+  out(`${per.lp} LP`, `A ${per.amountA}, B ${per.amountB}`);
+}
+
+/** A reading of the pool, for `position --since`. */
+type PoolReading = { network: string; time: string; lpName: string; utxo: string; datum: string };
+
+async function position() {
+  const pool = await poolFor(asset(rest[0]), asset(rest[1]));
+  const v = pool.view.datum;
+  const lpUnit = unitOf(pool.view.lpAsset);
+  const utxos = await wallet.getWalletUtxos();
+  const lp = utxos.reduce((sum, u) => sum + Assets.getByUnit(u.assets, lpUnit), 0n);
+  const pos = lpPosition(v, lp);
+  out("network", network);
+  out("wallet", `${Address.toBech32(await wallet.address())} (account ${account})`);
+  out("pool UTxO", ref(pool.utxo));
+  out("LP held", `${lp} of ${v.totalLiquidity} (${(pos.share * 100).toFixed(6)}%)`);
+  out("worth now", `${fmtAsset(v.assetA)} ${pos.amountA}, ${fmtAsset(v.assetB)} ${pos.amountB} (a Withdraw, before the batcher fee)`);
+  out("growth index", fmtIndex(growthIndex(v)));
+
+  const now = new Date();
+  if (sinceArg !== undefined) {
+    const r = JSON.parse(readFileSync(sinceArg, "utf8")) as PoolReading;
+    if (r.network !== network || r.lpName !== pool.view.lpAsset.tokenName) {
+      usage(`${sinceArg} is a reading of another pool or network (${r.network}, LP ${r.lpName})`);
+    }
+    const before = decodePoolDatum(Data.fromCBORHex(r.datum));
+    const g = feeGrowth(before, v);
+    const elapsed = BigInt(now.getTime() - Date.parse(r.time));
+    out("since", `${r.time} (${r.utxo})`);
+    out("fee growth", `${(g.growth * 100).toFixed(6)}% per LP token (${fmtIndex(g.before)} → ${fmtIndex(g.after)})`);
+    if (elapsed > 0n) out("annualised", `${(annualise(g.growth, elapsed) * 100).toFixed(4)}% (if the rate held for a year)`);
+    const [a0, b0] = [
+      (lp * before.reserveA) / before.totalLiquidity,
+      (lp * before.reserveB) / before.totalLiquidity,
+    ];
+    out("then vs now", `A ${a0} → ${pos.amountA}, B ${b0} → ${pos.amountB} for the same ${lp} LP (includes price moves)`);
+  }
+  if (saveArg !== undefined) {
+    const reading: PoolReading = {
+      network,
+      time: now.toISOString(),
+      lpName: pool.view.lpAsset.tokenName,
+      utxo: ref(pool.utxo),
+      datum: Data.toCBORHex(poolDatum(v)),
+    };
+    writeFileSync(saveArg, JSON.stringify(reading, null, 2) + "\n");
+    out("saved", saveArg);
+  }
 }
 
 /** The LP amount argument: a number, or `all` of the wallet's LP for this pool. */
@@ -472,15 +560,23 @@ async function batch() {
   }
   const refScripts = await fetchReferenceScripts(read, loaded, ["pool", "order", "poolBatching"] as const);
 
+  let volFee: bigint | undefined;
+  if (volFeeArg !== undefined) {
+    volFee = amount(volFeeArg);
+    if (!pool.view.datum.allowDynamicFee) {
+      console.warn(`warning: this pool doesn't allow a dynamic fee, so the validator ignores --vol-fee ${volFee}`);
+    }
+  }
   const { built, plan } = await buildBatchTx(
     wallet,
     d,
-    { refScripts, globalSetting: gs.utxo, batcherIndex, networkId },
+    { refScripts, globalSetting: gs.utxo, batcherIndex, networkId, volFee },
     pool,
     orders,
   );
   out("network", network);
   out("pool", ref(pool.utxo));
+  out("vol fee", volFee === undefined ? "None" : `Some(${volFee})`);
   for (const r of plan.results) console.log(`${r.applied.outcome.padEnd(8)}${describe(r.order)}`);
   const v = plan.poolOut.datum;
   out("reserves after", `A ${v.reserveA}, B ${v.reserveB}, LP circulating ${v.totalLiquidity}`);
@@ -492,6 +588,7 @@ async function batch() {
 
 const run: Record<(typeof COMMANDS)[number], () => Promise<unknown>> = {
   pool: showPool,
+  position,
   swap: () => placeOrder("swap"),
   deposit: () => placeOrder("deposit"),
   withdraw: () => placeOrder("withdraw"),

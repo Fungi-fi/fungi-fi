@@ -53,12 +53,13 @@ minswap-pool *args: _install
 # Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits,
 # withdrawals, zap-outs and swaps are orders that a batcher fills:
 #   just minswap-liquidity pool ada <policyId>.<nameHex>
+#   just minswap-liquidity position ada <policyId>.<nameHex> [--save FILE] [--since FILE]   (LP value, fee yield)
 #   just minswap-liquidity deposit ada 100000000 <policyId>.<nameHex> 500000 [--slippage 1]
 #   just minswap-liquidity withdraw ada <policyId>.<nameHex> <lpAmount|all>
 #   just minswap-liquidity zap-out ada <policyId>.<nameHex> <lpAmount|all> ada
 #   just minswap-liquidity orders | cancel <txHash#index>…
 #   just minswap-liquidity cancel-expired [<txHash#index>…]   (anyone, once an order has expired)
-#   just minswap-liquidity batch ada <policyId>.<nameHex> [<txHash#index>…]   (batcher: devnet account 1)
+#   just minswap-liquidity batch ada <policyId>.<nameHex> [<txHash#index>…] [--vol-fee N]   (batcher: devnet account 1)
 # Any order takes --expires-in MINUTES [--max-tip LOVELACE] (spec/minswap-order-expiry.md).
 # Devnet when the devnet is up; otherwise CARDANO_NETWORK=preprod|mainnet, which
 # dry-runs unless --submit is given.
@@ -77,3 +78,20 @@ minswap-swap *args: _install
 #   just minswap-zap-out ada <policyId>.<nameHex> <lpAmount|all> ada [--slippage 1] [--killable]
 minswap-zap-out *args: _install
     npx tsx minswap/liquidity-orders.ts zap-out {{args}}
+
+# A Minswap DEX V2 pool's fee admin (spec/minswap-lp-fees.md), signed by the
+# GlobalSetting roles: devnet account 0; Minswap's keys on preprod and mainnet.
+#   just minswap-pool-admin update-fee ada <policyId>.<nameHex> --like-mainnet typical
+#   just minswap-pool-admin update-fee ada <policyId>.<nameHex> [--fee-a N] [--fee-b N] [--fee-sharing N|none]
+#   just minswap-pool-admin dynamic-fee ada <policyId>.<nameHex> on|off
+#   just minswap-pool-admin withdraw-fee-sharing ada <policyId>.<nameHex>
+minswap-pool-admin *args: _install
+    npx tsx minswap/pool-admin.ts {{args}}
+
+# Read what Minswap's operators do on mainnet or preprod (GlobalSetting roles,
+# pool fee settings, batcher fees, vol fees, validity ranges) from Koios's
+# public API; read-only. --save writes minswap/calibration/<network>.json,
+# which `minswap-pool-admin update-fee --like-mainnet` copies from.
+#   just minswap-calibrate mainnet [<lpName>…] [--top N] [--batches N] [--save]
+minswap-calibrate *args: _install
+    npx tsx minswap/calibrate.ts {{args}}

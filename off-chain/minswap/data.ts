@@ -429,26 +429,94 @@ export const OrderRedeemer = {
   CancelExpiredOrderByAnyone: () => Data.constr(2n, []),
 } as const;
 
-/** PoolRedeemer: Batching = Constr 0. */
-export const PoolRedeemer = { Batching: () => Data.constr(0n, []) } as const;
+/** UpdatePoolParametersAction: UpdatePoolFee 0, UpdateDynamicFee 1, UpdatePoolStakeCredential 2. */
+export type UpdatePoolParametersAction = "UpdatePoolFee" | "UpdateDynamicFee" | "UpdatePoolStakeCredential";
+const UPDATE_ACTIONS: readonly UpdatePoolParametersAction[] = [
+  "UpdatePoolFee",
+  "UpdateDynamicFee",
+  "UpdatePoolStakeCredential",
+];
+
+/**
+ * PoolRedeemer: Batching = Constr 0, UpdatePoolParameters = Constr 1 [action],
+ * WithdrawFeeSharing = Constr 2 (types.ak).
+ */
+export const PoolRedeemer = {
+  Batching: () => Data.constr(0n, []),
+  UpdatePoolParameters: (action: UpdatePoolParametersAction) =>
+    Data.constr(1n, [Data.constr(BigInt(UPDATE_ACTIONS.indexOf(action)), [])]),
+  WithdrawFeeSharing: () => Data.constr(2n, []),
+} as const;
+
+export type DecodedPoolRedeemer =
+  | { type: "Batching" }
+  | { type: "UpdatePoolParameters"; action: UpdatePoolParametersAction }
+  | { type: "WithdrawFeeSharing" };
+
+/** Read a PoolRedeemer back (throws if it isn't one). */
+export function decodePoolRedeemer(d: Data.Data): DecodedPoolRedeemer {
+  const c = constrOf(d, "PoolRedeemer");
+  if (c.index === 0n && c.fields.length === 0) return { type: "Batching" };
+  if (c.index === 2n && c.fields.length === 0) return { type: "WithdrawFeeSharing" };
+  if (c.index === 1n && c.fields.length === 1) {
+    const a = constrOf(c.fields[0]!, "UpdatePoolParametersAction", undefined, 0);
+    const action = UPDATE_ACTIONS[Number(a.index)];
+    if (action === undefined) return fail("UpdatePoolParametersAction");
+    return { type: "UpdatePoolParameters", action };
+  }
+  return fail("PoolRedeemer");
+}
 
 /**
  * PoolBatchingRedeemer = Constr 0 [batcher_index, orders_fee, input_indexes,
  * pool_input_indexes_opt, vol_fees]. For a single-pool batch the pool indexes
- * are None and vol_fees is [None] (no dynamic fee).
+ * are None and vol_fees has one entry: None, or Some(vol fee numerator). The
+ * validator adds the vol fee only when the pool's allow_dynamic_fee is True
+ * (pool_validation.get_trading_fee_numerator).
  */
 export const poolBatchingRedeemer = (r: {
   batcherIndex: bigint;
   ordersFee: readonly bigint[];
   inputIndexes: readonly number[];
+  volFee?: bigint;
 }) =>
   Data.constr(0n, [
     Data.int(r.batcherIndex),
     Data.list(r.ordersFee.map((x) => Data.int(x))),
     Data.bytearray(Bytes.toHex(Uint8Array.from(r.inputIndexes))),
     Data.constr(1n, []),
-    Data.list([Data.constr(1n, [])]),
+    Data.list([optionInt(r.volFee)]),
   ]);
+
+export type DecodedPoolBatchingRedeemer = {
+  batcherIndex: bigint;
+  ordersFee: bigint[];
+  inputIndexes: number[];
+  poolInputIndexes?: number[]; // Some only in a multi-pool (routing) batch
+  volFees: (bigint | undefined)[]; // one per pool
+};
+
+/** Read a PoolBatchingRedeemer back, e.g. from a mainnet batch (throws if it isn't one). */
+export function decodePoolBatchingRedeemer(d: Data.Data): DecodedPoolBatchingRedeemer {
+  const what = "PoolBatchingRedeemer";
+  const c = constrOf(d, what, 0n, 5);
+  const [idx, fees, inputs, poolOpt, vols] = c.fields;
+  if (!fees || !Data.isList(fees) || !vols || !Data.isList(vols)) return fail(what);
+  const indexes = (x: Data.Data | undefined) => Array.from(Bytes.fromHex(bytesOf(x, what)));
+  const opt = constrOf(poolOpt!, what);
+  return {
+    batcherIndex: intOf(idx, what),
+    ordersFee: fees.map((f) => intOf(f, what)),
+    inputIndexes: indexes(inputs),
+    poolInputIndexes: opt.index === 0n ? indexes(opt.fields[0]) : undefined,
+    volFees: vols.map((v) => {
+      const o = constrOf(v, what);
+      if (o.index === 1n && o.fields.length === 0) return undefined;
+      if (o.index === 0n && o.fields.length === 1) return intOf(o.fields[0], what);
+      return fail(what);
+    }),
+  };
+}
 
 /** The batchers list of a GlobalSetting datum (only what a batcher needs). */
 export function decodeGlobalSettingBatchers(d: Data.Data): OrderAuthorizationMethod[] {
@@ -507,4 +575,30 @@ export function globalSetting(gs: GlobalSetting) {
     poolAuthorizationMethod(gs.poolDynamicFeeUpdater),
     poolAuthorizationMethod(gs.admin),
   ]);
+}
+
+const PAM_TYPES = ["Signature", "SpendScript", "WithdrawScript"] as const;
+
+const decodePoolAuthorizationMethod = (d: Data.Data): PoolAuthorizationMethod => {
+  const x = constrOf(d, "PoolAuthorizationMethod", undefined, 1);
+  const type = PAM_TYPES[Number(x.index)];
+  if (type === undefined) return fail("PoolAuthorizationMethod");
+  return { type, hash: bytesOf(x.fields[0], "PoolAuthorizationMethod") };
+};
+
+/** Read a whole GlobalSetting datum back (throws if it isn't one). */
+export function decodeGlobalSetting(d: Data.Data): GlobalSetting {
+  const c = constrOf(d, "GlobalSetting", 0n, 6);
+  const [batchers, ...roles] = c.fields;
+  if (batchers === undefined || !Data.isList(batchers)) return fail("GlobalSetting");
+  const [poolFeeUpdater, feeSharingTaker, poolStakeKeyUpdater, poolDynamicFeeUpdater, admin] =
+    roles.map(decodePoolAuthorizationMethod);
+  return {
+    batchers: batchers.map(decodePoolAuthorizationMethod),
+    poolFeeUpdater: poolFeeUpdater!,
+    feeSharingTaker: feeSharingTaker!,
+    poolStakeKeyUpdater: poolStakeKeyUpdater!,
+    poolDynamicFeeUpdater: poolDynamicFeeUpdater!,
+    admin: admin!,
+  };
 }
