@@ -169,7 +169,7 @@ pool creator: if another creation spends the chosen element first, rebuild.
 |---|---|
 | `create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--submit]` | Builds the transaction and prints the plan. Submits on the devnet; on preprod and mainnet only with `--submit` |
 | `pools` | Lists the deployment's pools |
-| `mint-token <name> <quantity>` | Devnet only: mints a test token under a policy signed by the wallet, to pair with ADA. Not part of Minswap |
+| `mint-token <name> <quantity>` | Devnet only: mints a one-off test token under a policy signed by the wallet, to pair with ADA. Not part of Minswap. The devnet's standing test tokens are the ten in [`devnet-tokens.md`](devnet-tokens.md), held by account 3 |
 
 Assets are `ada` or `<policyId>.<tokenNameHex>`; amounts are in the smallest
 unit (lovelace for ADA). `--fee` defaults to 30 (0.3%). The network is the

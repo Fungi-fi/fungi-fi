@@ -22,15 +22,24 @@ of transaction:
    credentials, because batching and expired-order cancellation both withdraw
    from them.
 
+After these, the `tokens` step mints the devnet's ten test tokens to the
+liquidity wallet, ready for pools. That step is fungi-fi's, not Minswap's, and
+is specified in [`devnet-tokens.md`](devnet-tokens.md).
+
+Steps, in order: `wallets`, `params`, `init`, `refs`, `stake`, `tokens`,
+`check`; `all` runs `params` to `check`. Each step skips work already recorded
+in `off-chain/minswap/deployed/devnet/`.
+
 ## Actors
 
-All three wallets come from the one `MNEMONIC` in `off-chain/.env.local`.
+All four wallets come from the one `MNEMONIC` in `off-chain/.env.local`.
 
 | Actor | Account | Role |
 |---|---|---|
 | Admin | 0 | Pays for every deployment transaction. Holds every non-batcher role in the global setting. Its stake key is the pool stake credential |
 | Batcher | 1 | The only whitelisted batcher. Must not place orders (Minswap's spec: users must not be the batcher) |
 | Reference holder | 2 | Owns the reference-script UTxOs. Never spends them |
+| Liquidity provider | 3 | Not part of Minswap's deployment. Holds the test tokens, creates the devnet's pools and funds trader wallets ([`devnet-tokens.md`](devnet-tokens.md)) |
 
 ## Parameters
 
@@ -148,11 +157,26 @@ which would run the script with a certificate purpose. These are Plutus V2
 scripts, and V2 cannot be given a Conway certificate. The legacy certificate
 needs no witness.
 
-Evolution SDK 0.5.19's `registerStakeLegacy` refuses a script credential
-without a redeemer, and a redeemer would make the ledger run the script. So the
-transaction is built with key-hash credentials holding the same 28 bytes, and
-the credential tag is switched to script before signing. The size, the deposit
-and the fee are unchanged.
+Evolution SDK 0.5.19 can't build this directly:
+
+- its `registerStakeLegacy` refuses a script credential without a redeemer, and
+  a redeemer would make the ledger run the script;
+- its balancer counts no deposit for a legacy registration, although the ledger
+  charges `keyDeposit` for one. Built that way, the transaction is short by one
+  deposit per certificate (`ValueNotConservedUTxO`).
+
+So the transaction is built with Conway `reg_cert` placeholders on key-hash
+credentials holding the same 28 bytes. A key-hash `reg_cert` needs no redeemer,
+and the balancer reserves its `coin`, which is the same `keyDeposit`. Before
+signing, each placeholder is replaced by a legacy `stake_registration` of the
+script hash. Inputs, outputs and the deposit total are unchanged. The legacy
+certificate has no coin field, so the transaction gets a few bytes shorter and
+the fee is slightly above the minimum.
+
+The patched transaction is signed with the admin wallet's UTxOs passed to
+`signTx` (`signAndSubmitTx`). A seed wallet adds its payment-key witness only
+for inputs it finds in that list, so without them the ledger reports
+`MissingVKeyWitnessesUTXOW`.
 
 ## Invariants
 
@@ -168,16 +192,27 @@ and the fee are unchanged.
 
 ## Not yet verified on chain
 
-The transactions have been type-checked against Evolution SDK 0.5.19, and the
-script derivation is checked against Minswap's published deployments. None of
-the three transactions has been submitted to a devnet yet. Known risks for the
-first run:
+The script derivation is checked against Minswap's published deployments.
 
-- **Plutus V2 on a Conway-start devnet.** Init runs a V2 minting policy. Yaci
-  DevKit documents "script data hash mismatch" for V2 transactions on a devnet
-  that starts directly in Conway.
-- **The stake-certificate switch** relies on the patched transaction
-  re-encoding to the same size, and on the ledger accepting a legacy
-  registration of a script credential without a witness.
-- **`check`** reads stake registration from the indexer's `/accounts`
-  endpoint; if the indexer doesn't serve it, the check reports `SKIP`.
+**Confirmed on a Yaci DevKit devnet (Conway, protocol magic 42):**
+
+- Init: the Plutus V2 minting policy ran without the "script data hash
+  mismatch" Yaci DevKit documents for V2 on a devnet that starts in Conway.
+- All six reference-script transactions.
+- Stake registration, after the two SDK fixes above. The ledger accepted two
+  legacy registrations of script credentials with no script witness. The
+  transaction spent 10 ADA, and its outputs and fee total 6 ADA; the other
+  4 ADA is the two 2 ADA key deposits.
+- `check` finds the factory, the global setting and all six reference scripts.
+
+Still open:
+
+- **`check` can't confirm stake registration on Yaci Store.** Its `/accounts`
+  reply has no `registered` or `active` field, so the check reports `SKIP` for
+  both credentials. The first batch settles it: it withdraws 0 from the
+  pool-batching reward address, which the ledger refuses for an unregistered
+  credential.
+- **Yaci Store's `/txs/{hash}/utxos`** omits `collateral` and `consumed_by_tx`,
+  which Evolution SDK 0.5.19 requires, so `getUtxosByOutRef` failed on the
+  devnet. `installYaciStoreFetchShim` (`off-chain/src/node.ts`) now fills them
+  in. Every Minswap command that loads reference scripts depends on this.
