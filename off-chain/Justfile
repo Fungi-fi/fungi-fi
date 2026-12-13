@@ -129,6 +129,18 @@ minswap-simulate *args: _install
 minswap-script-wallet *args: _install
     npx tsx minswap/script-wallet.ts {{args}}
 
+# The vault (spec/vault.md) on the devnet, trading on its Minswap: the manager, admin
+# and oracle are account 4, the batcher account 1, the user account 5. Build the
+# on-chain component first. Submits on the devnet; --dry-run only builds.
+#   just vault setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes 15] [--new]
+#   just vault flow [--pool TKN0] [--deposit 500] [--ada 200]      (every operation, with checks)
+#   just vault status | prices | batch | collect | cancel | settle
+#   just vault send zap-in TKN0 200 [zap-out TKN1 all …] [--slippage 1] [--killable]
+#   just vault deposit 100 | withdraw <shares|all> | cancel-order | exit <shares|all>   [--account N]
+#   just vault params [--paused true|false] [--escape-minutes N]
+vault *args: _install
+    npx tsx vault/cli.ts {{args}}
+
 # Swap on a Minswap DEX V2 pool (spec/minswap-swap.md): a SwapExactIn order that a
 # batcher fills, the same order/batch path as liquidity. Fill it with
 # `just minswap-liquidity batch …`; list or cancel it with `minswap-liquidity orders | cancel`.

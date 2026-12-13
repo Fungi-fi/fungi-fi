@@ -23,6 +23,8 @@ against: if the code and the spec disagree, one of them is wrong.
 
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
   generated project. Replace it with your own protocol's spec.
+- [`vault.md`](vault.md): the vault that users deposit into, its validators and
+  transactions, and the Minswap orders that it can send.
 - [`minswap-deployment.md`](minswap-deployment.md): deploying Minswap's DEX V2
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
 - [`devnet-tokens.md`](devnet-tokens.md): the test tokens fungi-fi mints

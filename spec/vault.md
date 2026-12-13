@@ -1,0 +1,291 @@
+# The vault (Bonsai v2 on Minswap)
+
+> Specification of fungi-fi's vault: users deposit Ada for shares, and a manager
+> puts that Ada into Minswap DEX V2 pools. It replaces `txValidator`, the
+> always-succeeding stand-in of [`minswap-script-owner.md`](minswap-script-owner.md),
+> as the owner of Minswap orders. Code: `on-chain/validators/v2/`,
+> `on-chain/validators/one_shot_token.ak`, `on-chain/lib/bonsai/`,
+> `on-chain/lib/minswap/types.ak`. Transactions: `off-chain/vault/`, for the
+> [devnet](#on-the-devnet).
+>
+> **Not audited, and not ready for mainnet.** See [Open points](#open-points).
+
+The validators come from `on-chain/fungi-fi/` (v2), which stays there as the
+original. [Changes](#changes-from-the-original) lists what is different here.
+
+## Actors
+
+| Actor | Can |
+|---|---|
+| User | Place an order (deposit or withdraw), and cancel it until it's filled |
+| Manager (holds `manager_at`) | `settle`, `rebalance`, cancel DEX orders |
+| Admin (holds `admin_at`) | Change the params, including which scripts control the vault |
+| Anyone | After `escape_timeout` without the manager: `exit`, collect with `rebalance`, cancel DEX orders |
+| Oracle | Publishes the price of each pool's asset in lovelace |
+| Minswap batcher | Fills the vault's DEX orders. Not trusted: Minswap's scripts enforce the result |
+
+## Assets
+
+| Asset | Policy | Notes |
+|---|---|---|
+| `ParamsST`, `VaultST` | `one_shot_token` | One of each, forever. They identify the params and the vault |
+| `admin_at`, `manager_at` | any | Whoever spends one signs as that actor |
+| Share | `vault`, empty name | Minted and burned by `settle`, burned by `exit` |
+
+`one_shot_token` doesn't check names or quantities: whoever sets the vault up must
+check that exactly one of each was minted.
+
+## Validators
+
+| Script | Parameters | Role |
+|---|---|---|
+| `v2/params` | `ParamsST` | Holds `ParamsDatum`. The admin can change it, if it stays well formed |
+| `v2/vault` | `ParamsST` | Holds everything, and is the policy of the shares. Only checks that one of `params.actions` is withdrawn from |
+| `v2/settle` | `ParamsST`, `VaultST` | Action: values the vault, fills users' orders |
+| `v2/rebalance` | `ParamsST`, `VaultST` | Action: takes in what Minswap returned, sends orders |
+| `v2/exit` | `ParamsST`, `VaultST` | Action: burns shares for their part of every asset |
+| `v2/order` | hash of `settle` | Holds a user's order |
+| `v2/dex_owner` | `ParamsST`, `VaultST` | The canceller of DEX orders: a refund can only go to the vault |
+
+`settle`, `rebalance`, `exit` and `dex_owner` run by withdrawing 0 from their reward
+address, so each has to be registered once. Actions have full control of the vault.
+
+Datums are in `lib/bonsai/v2/datums.ak`, and `PoolConfig` in `lib/bonsai/v1/datums.ak`.
+Records are encoded as lists.
+
+## Minswap orders
+
+The adapter is `lib/bonsai/v1/dex.ak`. It reads Minswap's own datums and **fails for
+anything else than these**:
+
+| What the vault does | Minswap step | Rule on the minimum |
+|---|---|---|
+| `StepZapIn`: Ada → LP | `Deposit`, `DAOSpecificAmount(amount, 0)` | LP worth the Ada, minus `max_slippage` |
+| `StepZapOut`: LP → Ada | `ZapOut`, to asset A | the LP's fair value, minus `max_slippage` |
+| `StepRemove`: LP → both | `Withdraw` | the LP's part of each reserve, minus `max_slippage` |
+| `StepSwap`: token → Ada | `SwapExactIn`, B → A | the oracle's price, minus `max_slippage` |
+
+Every order must also have:
+
+| Field | Value | Why |
+|---|---|---|
+| address | the pool's `order_address`, with its staking part | |
+| `canceller` | `OAMWithdrawScript(dex_owner)`, or a key that signs if `dex_owner` is `None` | |
+| `refund_receiver`, `success_receiver` | the vault's address, both | a refund would otherwise go elsewhere |
+| both receiver datums | `EODNoDatum` | with the hash of a datum that nobody knows, the vault could never spend what came back |
+| `lp_asset` | the pool's | all of Minswap's orders are at the same address |
+| amounts | `…SpecificAmount` | with `…All`, the amount isn't what is traded |
+| `max_batcher_fee`, and the tip of `expiry_setting_opt` | at most the overhead | otherwise what comes back might not complete the order |
+| value | what is traded, and an overhead of at most `max_dex_fee` lovelace | |
+
+`killable` can be either. The overhead is the batcher's fee and the Ada that carries
+the result, 4 Ada with the defaults of `minswap-liquidity.md`.
+
+A pool is recognised by Minswap's pool NFT, which all pools share, **and** its assets:
+only one pool can exist for a pair. Reserves come from the datum, since the value also
+has the protocol's fees.
+
+Swapping Ada for a token, two-sided deposits, and creating pools aren't possible for
+the vault. Those flows stay on `txValidator`, as tools for the devnet.
+
+### Zapping out, or removing and swapping
+
+`StepZapOut` is the usual way to turn liquidity into Ada. Minswap withdraws, then swaps
+against the reserves that remain, so the proceeds are exactly those of a `StepRemove`
+followed by a `StepSwap` when nobody trades in between. What changes:
+
+- **It's cheaper by about 2.9 Ada**: one batcher fee (2 Ada) and one round of
+  `rebalance` (0.86 Ada: 0.45 to send and 0.41 to collect, see [Costs](#costs)).
+- **It's faster**: the vault doesn't hold the other asset for a round. `settle` can't
+  run while orders are in flight, so users also wait less.
+- **The limit is tighter**: `max_slippage` applies once to the whole value. With two
+  orders, it applies to both withdrawn assets, and again to the swap.
+
+| Part of the pool | Loss to fees and price impact, 0.3% pool | 1% pool |
+|--:|--:|--:|
+| 0.1% | 0.20% | 0.55% |
+| 0.5% | 0.40% | 0.75% |
+| 1% | 0.65% | 0.99% |
+| 2% | 1.14% | 1.48% |
+| 5% | 2.64% | 2.95% |
+
+The loss is about `(part + fee) / 2`, the same either way. This is what to optimise:
+**size matters much more than the saved fee**. With `max_slippage` at 1%, up to about
+1.7% of a 0.3% pool can be zapped out at once. Larger positions have to be sold in
+several rounds, and only gain if the pool recovers in between.
+
+`StepRemove` is still needed when the pool is cheaper than the oracle by more than the
+slippage allows: it doesn't depend on the price. The token can be swapped later.
+
+## Transactions
+
+Indices in redeemers refer to the sorted inputs of the transaction. "Refs" are
+reference inputs. Every action needs a validity range of at most `max_range_width`.
+
+| Transaction | Inputs | Refs | Outputs | Mint | Runs |
+|---|---|---|---|---|---|
+| **Setup: create** | the unique UTxO, Ada | | params, vault; the manager's and admin's tokens, price feeds | `ParamsST`, `VaultST`, and the tokens of those outputs | `one_shot_token` |
+| **Setup: reference scripts** (3) | | | the 7 scripts | | |
+| **Setup: register** | | | | | registers the 4 withdrawal scripts |
+| **Update params** | params, `admin_at` | | params | | `params` |
+| **Place order** | the user's | | order | | |
+| **Cancel order** | order, signed by `owner` | | any | | `order` |
+| **Settle** | vault, orders, `manager_at` | params; pool and oracle for each asset held | one payout per order, in the order of the inputs; vault | shares | `settle`, `vault`, `order` |
+| **Rebalance: send** | vault, `manager_at` | params; pool and oracle for each order | the DEX orders first; vault | | `rebalance`, `vault` |
+| **Batch** | Minswap's | | to the vault's address, no datum | | Minswap's |
+| **Rebalance: collect** | vault, all the returns, `manager_at` | params; to pay the fee, pool and oracle for each asset held | vault; treasury if there's a fee | | `rebalance`, `vault` |
+| **Cancel DEX orders** | the DEX orders, `manager_at` | params; vault if it's not the manager | one refund per order to the vault's address, no datum | | `dex_owner`, Minswap's order script |
+| **Exit** | vault, the shares | params | vault; the rest to anyone | burns shares | `exit`, `vault` |
+
+Collecting and sending can be the same transaction.
+
+**Creating it in one transaction** means that the state tokens are never in a wallet, and
+that who looks at that transaction sees all that was minted and where it went.
+
+**The performance fee** is a part of what was really earned, paid when liquidity turns
+back into Ada. When collecting:
+
+```
+received = Ada that came back − Ada that was sent
+total    = received + everything else in the vault, at today's prices
+earned   = total − cost                       (nothing if negative)
+fee      = perf_fee · earned · received / total
+```
+
+Once everything is sold, `total` is `received`: no price matters. What the vault was worth
+at the latest `settle` never does. Losses stay in `cost`, so they're recovered before
+there is a fee again. Ada that someone gives to the vault counts as earned.
+
+Paying needs the value of everything that is held (`valuations` in the redeemer). Without
+it, no fee is paid, and what was earned stays in `cost` for a later sale. `settle` keeps it
+aside, so users' shares have the same price either way. This is what lets anyone recover
+the orders when there is no manager, and no oracle.
+
+**The first vault datum.** `settle` divides by the NAV and the number of shares, so
+neither can start at 0. Lock some Ada that is never withdrawn, and set `total_shares` and
+`nav` to that amount, `invested` and `cost` to 0, and `pending` to an empty list. Nobody
+holds these shares.
+
+**Reference scripts.** `rebalance` is about 9 kB, so the scripts are used from
+reference scripts and not attached.
+
+**Choosing the inputs.** Redeemers have the positions of inputs, so the builder chooses
+every input itself, with the one that pays the fee, and stops if the SDK changed them.
+Positions depend on transaction ids: the tests put the params, the vault and the
+manager's token first and last.
+
+### Costs
+
+Measured by running the compiled scripts on the emulator, with one pool. The share of
+the limits of a transaction is that of memory, always the higher one.
+
+| Transaction | Fee (Ada) | Memory |
+|---|--:|--:|
+| Rebalance: send one order | 0.45 | 8% |
+| Minswap's batch (the batcher pays) | 0.65 to 0.68 | 10 to 13% |
+| Rebalance: collect | 0.40 to 0.42 | 5 to 6% |
+| Rebalance: collect and pay the fee, 2 assets held | 0.48 | 10% |
+| Cancel a DEX order | 0.35 | 5% |
+| Settle, no order / one order | 0.31 / 0.35 to 0.38 | 3% / 5 to 7% |
+| Setup, all 5 transactions | 1.99, and deposits | 0% |
+
+## On the devnet
+
+`off-chain/vault/cli.ts`, as `just -f off-chain/Justfile vault …`. It needs Minswap and its pools
+([`minswap-deployment.md`](minswap-deployment.md), [`devnet-pools.md`](devnet-pools.md)),
+`MNEMONIC`, and the blueprint. It refuses to run on any other network.
+
+```bash
+just vault setup            # the vault, on ADA/TKN0 and ADA/TKN1, with 1,000 Ada
+just vault flow             # every operation once, with checks
+just vault status
+```
+
+Or one step at a time:
+
+```bash
+just vault prices                          # the pools' spot prices, as the oracle's
+just vault send zap-in TKN0 200            # several at once: send zap-in TKN0 200 zap-in TKN1 50
+just vault batch                           # Minswap's batcher fills them
+just vault collect
+just vault send zap-out TKN0 all           # or remove, then swap
+just vault cancel                          # instead of batch
+just vault deposit 100                     # a user; then `settle` by the manager
+just vault settle
+just vault withdraw all
+just vault params --escape-minutes 1       # then wait, and:
+just vault exit all
+```
+
+| Wallet (`MNEMONIC` account) | Role |
+|---|---|
+| 4 | Manager, admin, treasury and oracle |
+| 1 | Minswap's batcher |
+| 5, or `--account N` | User |
+
+- **Tokens of the manager and admin**, the price feeds and the reference scripts are at
+  the *enterprise* address of account 4: the same key, without the staking part. Its
+  wallet's coin selection never sees them, so it can't spend them by accident.
+- **The oracle is account 4**, which publishes whatever it wants: by default, the spot
+  price of the pools. A price is good for 60 minutes, and 2% away from the pool's.
+- `vault/config.ts` has the rest of the params. `escape_timeout` is 15 minutes.
+- `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from.
+  After a reset of the devnet, `setup` makes a new vault.
+- **After a new build of the contracts**, `setup` upgrades the vault: it publishes and
+  registers the scripts that changed, and the admin puts them in `params.actions` and
+  `dex_owner`. The vault keeps its address, shares and funds. If `params`, `vault` or
+  `one_shot_token` itself changed, they can't be upgraded: `setup` makes a new vault, and
+  leaves the old one behind with what it holds. A new `settle` also changes the address of
+  users' orders, so those that are waiting must be filled or cancelled before the build.
+- Other trades change the pool between building and submitting. If a transaction is
+  refused for an input that is gone, run the command again, or stop `minswap-simulate`.
+
+### Tests without a devnet
+
+`off-chain/vault/*.test.ts` run all of this on an emulator (`emulator.ts`): the SDK builds and signs
+as it does for the devnet, and `aiken tx simulate` runs the compiled scripts of the vault
+and of Minswap. They are skipped if `aiken`, the blueprint or Minswap's checkout is
+missing. The emulator doesn't check the fee, the collateral, the hash of the script data,
+or the order of redeemers: only a real node does.
+
+## Invariants
+
+- Only `params.actions` can spend from the vault or mint shares.
+- Nothing that a DEX order returns, filled, killed, expired or cancelled, can go anywhere
+  but to the vault's address, and the vault can always spend it.
+- A DEX order costs at most `max_dex_fee` and `max_slippage`, measured with the oracle.
+- `settle` can't run while a DEX order is in flight. All of them are collected at once.
+- Shares are minted and burned at the NAV of the same transaction.
+- The performance fee is only paid on earnings, when liquidity turns back into Ada, and
+  they are measured then. Collecting never depends on a price.
+
+## Changes from the original
+
+| Change | Why |
+|---|---|
+| `dex.ak` reads Minswap V2 (`DexA` → `MinswapV2`) | the original was a placeholder |
+| `StepZapOut` | [see above](#zapping-out-or-removing-and-swapping) |
+| The performance fee is on what is earned at the time of the sale | it was on the value at the latest `settle`, so it could be paid on a gain that was gone |
+| `rebalance` compares the order's `lp_asset` to the pool's | orders for all pools have the same address |
+| Orders can't ask for a datum | `rebalance` ignored it, and the manager could have locked funds forever |
+| The tip for expired orders counts as a fee | a high tip would leave the order pending forever |
+| `dex_owner`: refunds have no datum, and exactly the order's tokens | a datum hash would lock the refund. `rebalance` refuses tokens that it doesn't know, so adding one blocked the vault until the admin intervened. After `escape_timeout`, anyone could have done either |
+
+## Open points
+
+- **The oracle is still a placeholder** (`lib/bonsai/v1/oracle.ak`). On the devnet, fungi-fi
+  can publish prices in that format. Mainnet needs an actual provider, and a new adapter.
+- **Mainnet batchers** aren't known to fill orders that pay a script without a datum.
+  Minswap's contracts allow it. This needs a test on preprod.
+- A malicious manager can slowly drain the vault, `max_dex_fee` and `max_slippage` at a
+  time: the number of orders isn't limited.
+- Removing a pool that the vault still holds blocks `settle`. Remove its liquidity first.
+- **Only run on the devnet.** On 2026-12-13, these passed there, with costs
+  close to the [emulator's](#costs): setup, `just vault flow`, two pools at once, a change
+  of the params, a user cancelling their own order, and recovery by a user without the
+  manager, then `exit` for exactly their part (20% of the shares, 20% of each asset).
+  Then `rebalance` got its new performance fee, and the vault was upgraded in place. It
+  paid 0.478787 Ada on 5.16 Ada of earnings after a real rise of the price, and nothing
+  on a sale with a loss.
+- On the devnet one key is the manager, the admin, the treasury and the oracle. With real
+  money they must be separate, and the admin a multisig.

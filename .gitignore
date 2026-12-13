@@ -32,3 +32,4 @@ porcini/.env
 porcini/*.sqlite
 porcini/*.sqlite-shm
 porcini/*.sqlite-wal
+/on-chain/fungi-fi
