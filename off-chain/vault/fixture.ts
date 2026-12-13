@@ -155,6 +155,8 @@ export async function makeWorld(
 
   return {
     ...vault,
+    /** The same vault, for another way to run it. */
+    open: (over: Partial<SessionConfig>) => openVault({ ...config, ...over }),
     chain,
     receipts,
     batcher,

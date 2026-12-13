@@ -18,6 +18,8 @@
 //   cancel                                cancel the vault's orders on Minswap
 //   settle                                value the vault, and fill users' orders
 //   params [--paused true|false] [--escape-minutes N]
+//   keeper [--porcini http://127.0.0.1:3000] [--every 15]
+//                                         do what Porcini decides, and ask before each transaction
 //
 // Minswap's batcher (account 1):
 //   batch                                 fill the vault's orders
@@ -32,6 +34,7 @@
 //
 // Devnet only: its oracle is a wallet, and the contracts aren't audited.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 
 import { Address, Assets, Transaction, TransactionHash, type Client } from "@evolution-sdk/evolution";
 
@@ -47,10 +50,22 @@ import { topupOnDevnet } from "../src/node.js";
 import { defaultParams } from "./config.js";
 import type { ParamsDatum, Rational } from "./data.js";
 import { runFlow } from "./flow.js";
-import type { DexAction } from "./plan.js";
+import { reasonsOf, runKeeper, type Answer } from "./keeper.js";
+import type { DexAction, PricedPool } from "./plan.js";
 import { deriveVault, WITHDRAW_SCRIPTS } from "./scripts.js";
-import { createVault, openVault, publishVaultRefs, receiptOf, registerVault, type SessionConfig, type Submit } from "./session.js";
-import { readVault, refOf, runsWith } from "./txs.js";
+import {
+  createVault,
+  openVault,
+  publishVaultRefs,
+  receiptOf,
+  registerVault,
+  type Receipt,
+  type Review,
+  type SessionConfig,
+  type Step,
+  type Submit,
+} from "./session.js";
+import { deskAddress, readVault, refOf, runsWith } from "./txs.js";
 
 type Wallet = Client.SigningClient;
 
@@ -64,14 +79,29 @@ type State = {
   pools: string[];
   /** The scripts registered for withdrawals. In older files, the transaction that did it. */
   registered?: string[] | string;
+  /** Where everything is, for those who only read the chain: Porcini (spec/porcini.md). */
+  onChain?: OnChain;
   txs: { label: string; txHash: string; at: string }[];
+};
+
+/** Addresses in bech32, and tokens as units: policy id + name, in hex. */
+type OnChain = {
+  paramsAddress: string;
+  vaultAddress: string;
+  /** Where users' orders wait. */
+  orderAddress: string;
+  /** Where the price feeds are. */
+  feedsAddress: string;
+  paramsToken: string;
+  vaultToken: string;
+  shareToken: string;
 };
 
 const BATCHER_ACCOUNT = 1;
 const USER_ACCOUNT = 5;
 const COMMANDS = [
   "setup", "flow", "status", "prices", "send", "collect", "cancel", "settle", "params", "batch",
-  "deposit", "withdraw", "cancel-order", "exit",
+  "deposit", "withdraw", "cancel-order", "exit", "keeper",
 ] as const;
 
 function usage(msg?: string): never {
@@ -97,6 +127,8 @@ const opts = {
   killable: has("killable"),
   donations: has("donations"),
   paused: flag("paused"),
+  porcini: flag("porcini"),
+  every: flag("every"),
 };
 const [command, ...rest] = argv;
 if (!(COMMANDS as readonly string[]).includes(command ?? "")) usage(command && `unknown command "${command}"`);
@@ -272,10 +304,26 @@ async function setup() {
   await status();
 }
 
-async function open() {
+/** Keep `onChain` right: a vault from before it was there has none, and an upgrade moves users' orders. */
+async function recordOnChain({ scripts }: SessionConfig) {
+  const { addresses, tokens, shares } = scripts;
+  const onChain: OnChain = {
+    paramsAddress: Address.toBech32(addresses.params),
+    vaultAddress: Address.toBech32(addresses.vault),
+    orderAddress: Address.toBech32(addresses.order),
+    feedsAddress: Address.toBech32(deskAddress(await manager.address())),
+    paramsToken: unitOf(tokens.params),
+    vaultToken: unitOf(tokens.vault),
+    shareToken: unitOf(shares),
+  };
+  const state = loadState()!;
+  if (JSON.stringify(state.onChain) !== JSON.stringify(onChain)) saveState({ ...state, onChain });
+}
+
+async function open(review?: Review) {
   const state = loadState();
   if (!state) usage("there is no vault on this devnet yet: run `just vault setup`");
-  const c = await config(state!.seed);
+  const c = { ...(await config(state!.seed)), review };
   if (!(await isLive(c))) {
     usage(
       c.scripts.hashes.vault === state!.vault
@@ -286,6 +334,7 @@ async function open() {
   if (!runsWith(c.scripts, (await readVault(read, c.scripts)).params.datum)) {
     usage("the contracts were rebuilt since the vault was made: run `just vault setup`, which lets the new scripts run the same vault");
   }
+  if (!dryRun) await recordOnChain(c);
   return openVault(c);
 }
 
@@ -376,7 +425,116 @@ async function sharesOf(wallet: Wallet, unit: string, arg: string | undefined) {
 const asAnyone = () => (opts.as === undefined ? undefined : walletFor(accountArg(opts.as, USER_ACCOUNT)));
 const FEE = 1_000_000n;
 
+// ---------- the keeper ----------
+
+/** What a transaction does, for who has to agree to it. */
+function describe(step: Step, receipt: Receipt): string[] {
+  const token = (a: Asset) => labelOf(a);
+  const amount = (pool: PricedPool, unit: string, q: bigint) =>
+    unit === "lovelace" ? ada(q) : `${q} ${unit === unitOf(pool.config.lpAsset) ? `LP ADA/${token(pool.config.assetB)}` : token(pool.config.assetB)}`;
+  const values = (pool: PricedPool, v: Value) => Object.entries(v).map(([unit, q]) => amount(pool, unit, q)).join(" and ");
+  const lines: string[] = [];
+  switch (step.type) {
+    case "prices":
+      for (const { pool, after } of step.feeds) {
+        const change = (Number(after.num * pool.price.den - pool.price.num * after.den) / Number(pool.price.num * after.den)) * 100;
+        lines.push(`publish the price of ${token(pool.config.assetB)}: the pool's own, ${change >= 0 ? "+" : ""}${change.toFixed(2)}% from the last one`);
+      }
+      break;
+    case "rebalance":
+      if (step.collected > 0) lines.push(`take in ${step.collected} output(s) that Minswap returned`);
+      if (step.fee > 0n) lines.push(`pay the treasury a performance fee of ${ada(step.fee)}`);
+      if (step.feeLeft) lines.push(`pay no performance fee now, as it can't be worked out: ${step.feeLeft}`);
+      for (const { action, pool, minReturn, expected, value } of step.orders) {
+        const sold = action.type === "zap-in" ? "lovelace" : unitOf(action.type === "swap" ? pool.config.assetB : pool.config.lpAsset);
+        const overhead = (value.lovelace ?? 0n) - (sold === "lovelace" ? action.amount : 0n);
+        lines.push(`${action.type} on ADA/${token(pool.config.assetB)} (pool ${pool.index}): send ${amount(pool, sold, action.amount)}, with ${ada(overhead)} for the batcher and the return`);
+        lines.push(`  get about ${values(pool, expected)}, and no less than ${values(pool, minReturn)}`);
+      }
+      break;
+    case "settle":
+      lines.push(`value the vault at ${ada(step.nav)}`);
+      for (const f of step.fills) lines.push(f.lovelace >= 0n ? `fill a deposit of ${ada(f.lovelace)}, for ${f.shares} shares` : `fill a withdrawal of ${-f.shares} shares, for ${ada(-f.lovelace)}`);
+      if (step.fills.length === 0) lines.push("fill no user order: it only shows that the manager is there");
+      for (const x of step.skipped) lines.push(`leave out ${x}`);
+      break;
+    case "cancel":
+      lines.push(`cancel ${step.orders} order(s) on Minswap: what they hold comes back to the vault`);
+  }
+  return [...lines, `network fee ${ada(receipt.fee)}, from the manager's wallet`];
+}
+
+/** Ask on the terminal. Ctrl-C and the end of the input are "quit"; only a "y" is a yes. */
+async function askOnTerminal(step: Step, receipt: Receipt): Promise<Answer> {
+  for (const l of describe(step, receipt)) console.log(`  - ${l}`);
+  for (;;) {
+    const shown = Date.now();
+    const answer = await new Promise<string>((resolve) => {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      rl.on("SIGINT", () => rl.close());
+      rl.on("close", () => resolve("q"));
+      rl.question("Send it? [y]es, [n]ot now, [q]uit: ", (a) => {
+        resolve(a.trim().toLowerCase());
+        rl.close();
+      });
+    });
+    if (answer === "q" || answer === "quit") return "quit";
+    // Typed before the question was there, so it's an answer to something else
+    if (Date.now() - shown < 250) continue;
+    if (answer === "y" || answer === "yes") return "yes";
+    if (answer === "n" || answer === "no") return "no";
+  }
+}
+
+async function keeper() {
+  if (dryRun) usage("the keeper has no --dry-run: it shows each transaction, and sends nothing without a yes");
+  if (!process.stdin.isTTY) usage("the keeper asks before each transaction, so it has to run in a terminal");
+  const url = `${(opts.porcini ?? (process.env.PORCINI_URL?.trim() || "http://127.0.0.1:3000")).replace(/\/+$/, "")}/vault/decision`;
+  const everyMs = Number(scaled(opts.every ?? "15", 1_000n, "--every"));
+  if (everyMs < 1_000) usage("--every takes a second or more");
+
+  let stop = false;
+  let wake = () => {};
+  process.on("SIGINT", () => {
+    if (stop) process.exit(130);
+    stop = true;
+    console.log("\nstopping (again to not wait for the transaction that is on its way, if there is one)");
+    wake();
+  });
+  console.log(`Following ${url}, as the manager: nothing is sent without a yes. Ctrl-C stops.`);
+  await runKeeper({
+    open,
+    decision: async () => {
+      let r: Response;
+      try {
+        r = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      } catch (e) {
+        throw new Error(`Porcini doesn't answer at ${url}: start it with \`just -f porcini/Justfile dev\``, { cause: e });
+      }
+      const body: unknown = await r.json().catch(() => undefined);
+      if (!r.ok) throw new Error(`Porcini can't decide: ${(body as { error?: string } | undefined)?.error ?? `HTTP ${r.status}`}`);
+      return body;
+    },
+    ask: askOnTerminal,
+    log: (l) => {
+      console.log(l);
+      if (l.startsWith("wait:")) console.log("  on the devnet, `just vault batch` in another terminal fills the orders");
+    },
+    sleep: (ms) =>
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, ms);
+        wake = () => (clearTimeout(t), resolve());
+      }),
+    now: Date.now,
+    stopped: () => stop,
+    everyMs,
+  });
+  console.log("the keeper stopped");
+  process.exit(0);
+}
+
 const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
+  keeper,
   setup,
   status,
   send,
@@ -453,10 +611,6 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
 try {
   await run[command as (typeof COMMANDS)[number]]();
 } catch (e) {
-  const reasons: string[] = [];
-  for (let x = e as { message?: string; cause?: unknown } | undefined; x?.message; x = x.cause as typeof x) {
-    if (!reasons.includes(x.message)) reasons.push(x.message);
-  }
-  console.error(`\n${reasons.join("\n  because: ")}`);
+  console.error(`\n${reasonsOf(e).join("\n  because: ")}`);
   process.exit(1);
 }

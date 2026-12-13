@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Address, Assets } from "@evolution-sdk/evolution";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { makeMinswap, TOKEN_A, worldParts, type TestPool } from "./fixture.js";
@@ -86,13 +87,26 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
     expect(r, `${args.join(" ")}: ${r.out}`).toMatchObject({ code: 0 });
     return r.out;
   };
-  const saved = () => JSON.parse(readFileSync(join(dir, "vault.json"), "utf8")) as { txs: { label: string }[]; registered?: string[] };
+  const saved = () => JSON.parse(readFileSync(join(dir, "vault.json"), "utf8")) as {
+    txs: { label: string }[];
+    registered?: string[];
+    onChain?: Record<string, string>;
+  };
 
   expect((await cli("status")).out).toMatch(/no vault on this devnet yet/);
   const made = await ok("setup", "--escape-minutes", "2");
   expect(made).toMatch(/pool 0 +ADA\/TKN0/);
   expect(made).toMatch(/pool 1 +ADA\/TKN1/);
   expect(saved().registered).toBeDefined();
+  // Porcini finds the vault with this
+  const { onChain } = saved();
+  expect(Object.keys(onChain!).sort()).toEqual(
+    ["feedsAddress", "orderAddress", "paramsAddress", "paramsToken", "shareToken", "vaultAddress", "vaultToken"],
+  );
+  for (const [address, token] of [["paramsAddress", "paramsToken"], ["vaultAddress", "vaultToken"]] as const) {
+    const there = await m.chain.read.getUtxos(Address.fromBech32(onChain![address]!));
+    expect(there.filter((u) => Assets.getByUnit(u.assets, onChain![token]!) === 1n)).toHaveLength(1);
+  }
   // Again: it has nothing to do, and says so.
   const before = saved().txs.length;
   expect(await ok("setup")).toMatch(/on this chain already/);
@@ -128,6 +142,9 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   await ok("params", "--paused", "true");
   expect(await ok("status")).toMatch(/paused/);
 
+  // It can't ask here, so it doesn't start
+  expect(await cli("keeper")).toMatchObject({ code: 1, out: expect.stringMatching(/has to run in a terminal/) });
+  expect(await cli("keeper", "--dry-run")).toMatchObject({ code: 1, out: expect.stringMatching(/no --dry-run/) });
   expect((await cli("exit", "all")).out).toMatch(/the manager is active/);
   m.chain.advance(150_000n);
   await ok("exit", "all");

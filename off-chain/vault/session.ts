@@ -1,6 +1,6 @@
 // The vault's operations, each read → build → sign → submit, for anything that can reach
 // a chain: cli.ts runs them on the devnet, and the tests on the emulator.
-import { Address, KeyHash, type Client, type Transaction, type UTxO } from "@evolution-sdk/evolution";
+import { Address, KeyHash, Transaction, type Client, type UTxO } from "@evolution-sdk/evolution";
 
 import type { MinswapDeployment } from "../minswap/scripts.js";
 import {
@@ -12,7 +12,15 @@ import {
   type BatchPlan,
 } from "../minswap/txs.js";
 import type { ParamsDatum, Rational, UserOrder } from "./data.js";
-import { DEFAULT_ORDER_OPTIONS, poolsHeld, type DexAction, type OrderOptions } from "./plan.js";
+import {
+  DEFAULT_ORDER_OPTIONS,
+  poolsHeld,
+  type DexAction,
+  type Fill,
+  type OrderOptions,
+  type PlannedOrder,
+  type PricedPool,
+} from "./plan.js";
 import type { VaultScripts, WITHDRAW_SCRIPTS } from "./scripts.js";
 import {
   buildCancelDexTx,
@@ -32,6 +40,7 @@ import {
   readPools,
   readUserOrders,
   readVault,
+  refOf,
   vaultDexOrders,
   vaultIdentity,
   vaultRefGroups,
@@ -47,6 +56,20 @@ export type Receipt = { label: string; txHash: string; fee: bigint; size: number
 /** Signs, submits, waits until the chain shows the result, and reports. */
 export type Submit = (label: string, wallet: Wallet, tx: Transaction.Transaction) => Promise<Receipt>;
 
+/**
+ * A transaction of the manager, for who has to agree to it. `on` is what it spends of the
+ * vault, the users and the feeds, so two that are on the same can't both go through.
+ */
+export type Step = { on: string[] } & (
+  | { type: "prices"; feeds: { pool: PricedPool; after: Rational }[] }
+  | { type: "rebalance"; collected: number; orders: PlannedOrder[]; /** Performance fee. */ fee: bigint; feeLeft?: string }
+  | { type: "settle"; nav: bigint; fills: Fill[]; skipped: string[] }
+  | { type: "cancel"; orders: number }
+);
+
+/** Called with each transaction of the manager once it's built, before it's signed. Throwing stops it. */
+export type Review = (step: Step, receipt: Receipt) => Promise<void>;
+
 export type SessionConfig = {
   read: Client.ReadClient;
   /** The protocol's wallet: manager and admin, and publisher of the devnet's prices. */
@@ -56,6 +79,7 @@ export type SessionConfig = {
   /** Minswap's reference scripts. */
   minswapRefs: { pool: UTxO.UTxO; order: UTxO.UTxO; poolBatching: UTxO.UTxO };
   submit: Submit;
+  review?: Review;
   /** Now, in POSIX ms. */
   clock: () => bigint;
   horizonMs?: bigint;
@@ -111,7 +135,11 @@ export async function openVault(c: SessionConfig) {
   const refs = requireRefs(findVaultRefs(v, await read.getUtxos(desk)));
   const orderAddress = Address.fromBech32(d.addresses.order);
 
-  const run = async (label: string, wallet: Wallet, built: Built) => c.submit(label, wallet, await built.toTransaction());
+  const run = async (label: string, wallet: Wallet, built: Built, step?: Step) => {
+    const tx = await built.toTransaction();
+    if (step && wallet === manager) await c.review?.(step, receiptOf(label, "", Transaction.toCBORBytes(tx).length, tx));
+    return c.submit(label, wallet, tx);
+  };
   const state = () => readVault(read, v);
   const ctx = async (wallet: Wallet): Promise<VaultCtx> => ({
     wallet,
@@ -161,7 +189,15 @@ export async function openVault(c: SessionConfig) {
         donations: o.donations,
       });
       const what = [...(r.collected > 0 ? ["collect"] : []), ...actions.map((a) => a.type)].join(" + ");
-      return { ...r, receipt: await run(`rebalance: ${what}`, wallet, r.built) };
+      const step: Step = {
+        type: "rebalance",
+        on: [vault.utxo, ...returns].map(refOf),
+        collected: r.collected,
+        orders: r.plan.orders,
+        fee: r.plan.fee,
+        feeLeft: r.feeLeft,
+      };
+      return { ...r, receipt: await run(`rebalance: ${what}`, wallet, r.built, step) };
     },
 
     /** Fill the vault's orders, one batch for each pool. Only a batcher that Minswap lists can. */
@@ -203,7 +239,8 @@ export async function openVault(c: SessionConfig) {
         orderScript: c.minswapRefs.order,
         manager: as ? undefined : await managerToken(),
       });
-      return { orders, receipt: await run("cancel Minswap orders", wallet, built) };
+      const step: Step = { type: "cancel", on: orders.map((o) => refOf(o.utxo)), orders: orders.length };
+      return { orders, receipt: await run("cancel Minswap orders", wallet, built, step) };
     },
 
     async placeOrder(user: Wallet, order: Pick<UserOrder, "action" | "fee" | "minOut">) {
@@ -220,12 +257,20 @@ export async function openVault(c: SessionConfig) {
 
     /** Value the vault, and fill the users' orders that can be. */
     async settle() {
-      const r = await buildSettleTx(await ctx(manager), {
+      const x = await ctx(manager);
+      const r = await buildSettleTx(x, {
         orders: await readUserOrders(read, v),
         pools: await pools(),
         manager: await managerToken(),
       });
-      return { ...r, receipt: await run(`settle: ${r.fills.length} order(s)`, manager, r.built) };
+      const step: Step = {
+        type: "settle",
+        on: [x.state.vault.utxo, ...r.fills.map((f) => f.utxo)].map(refOf),
+        nav: r.nav,
+        fills: r.fills.map((f) => f.fill),
+        skipped: r.skipped.map((o) => `${refOf(o.utxo)}: ${o.why}`),
+      };
+      return { ...r, receipt: await run(`settle: ${r.fills.length} order(s)`, manager, r.built, step) };
     },
 
     async exit(user: Wallet, shares: bigint) {
@@ -262,7 +307,12 @@ export async function openVault(c: SessionConfig) {
           timestamp,
         },
       }));
-      return { feeds, receipt: await run("publish prices", manager, await buildPublishPricesTx(manager, feeds)) };
+      const step: Step = {
+        type: "prices",
+        on: feeds.map((f) => refOf(f.utxo)),
+        feeds: live.map((pool, i) => ({ pool, after: feeds[i]!.view.price })),
+      };
+      return { feeds, receipt: await run("publish prices", manager, await buildPublishPricesTx(manager, feeds), step) };
     },
   };
 }
