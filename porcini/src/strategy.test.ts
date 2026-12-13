@@ -107,6 +107,25 @@ describe("rebalance", () => {
     expect(dep.quote.amountA).toBeLessThan(zap.quote.minimumReceive); // affordable on the worst fill
   });
 
+  it("only moves the part that fits in the better pool", () => {
+    const p1 = bigPool("01");
+    const ranked = rankPools([yieldOf(p1, 1e-6), yieldOf(bigPool("02"), 4e-5)]);
+    const lp = lpFor(p1, 60_000n);
+    const r = rebalance([{ poolId: p1.poolId, lp }], ranked, DEFAULT_SETTINGS, 40_000n * ADA);
+    const zap = r.actions[0]!;
+    if (zap.kind !== "zap-out") throw new Error("kind");
+    // 30% of a vault of ≈ 100,000 ADA, half of the position
+    expect(Number(zap.quote.lp) / Number(lp)).toBeCloseTo(0.5, 1);
+  });
+
+  it("stays where it is if the better pool can't be entered", () => {
+    const p1 = bigPool("01");
+    const ranked = rankPools([yieldOf(p1, 1e-6), yieldOf(bigPool("02"), 4e-5)]);
+    const r = rebalance([{ poolId: p1.poolId, lp: lpFor(p1, 20_000n) }], ranked, DEFAULT_SETTINGS, 80_000n * ADA, { refuse: () => "it's closed" });
+    expect(r.actions).toEqual([]);
+    expect(r.decisions[0]).toMatchObject({ decision: "hold", reason: expect.stringMatching(/it's closed/) });
+  });
+
   it("exits a pool that became too shallow", () => {
     const shallow = { ...FRESH };
     const ranked = rankPools([yieldOf(shallow, 1e-4)]);

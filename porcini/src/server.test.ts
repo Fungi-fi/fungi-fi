@@ -4,7 +4,10 @@ import { afterAll, describe, expect, test } from "vitest";
 import { Store } from "./db.js";
 import type { PoolState } from "./pools.js";
 import { Poller } from "./poller.js";
+import { decide } from "./decide.js";
 import { dispatch, makeRoutes, toJson } from "./server.js";
+import { bigPool, NOW, vaultOf } from "./test-fixtures.js";
+import { pricePools, valueVault } from "./vault.js";
 
 const HOUR = 3_600_000;
 const ADA = 1_000_000n;
@@ -34,7 +37,8 @@ const t0 = Date.UTC(2026, 11, 12);
 store.recordSnapshot({ takenAt: new Date(t0), status: "ok", pools: [pool(0n)], durationMs: 1 });
 store.recordSnapshot({ takenAt: new Date(t0 + 2 * HOUR), status: "ok", pools: [pool(40n)], durationMs: 1 });
 const poller = new Poller(async () => store.latestSnapshot()!, 60_000);
-const routes = makeRoutes({ config: { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, dbPath: ":memory:" }, store, poller });
+const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", dbPath: ":memory:" };
+const routes = makeRoutes({ config, store, poller });
 const get = async (url: string) => {
   const r = await dispatch(routes, "GET", url);
   return { status: r.status, body: JSON.parse(toJson(r.body)) };
@@ -104,9 +108,40 @@ describe("yield and strategy routes", () => {
     expect((await get(`/backtest?ada=10000&since=never`)).status).toBe(400);
   });
 
-  test("vault deposit preview", async () => {
-    const v = await get(`/vault/preview/deposit?amount=${100n * ADA}`);
-    expect(v.body.shares).toBe(String(100n * ADA));
-    expect((await get(`/vault/preview/deposit?amount=5`)).status).toBe(400); // under the first-deposit minimum
+});
+
+describe("vault routes", () => {
+  const vault = vaultOf({ value: { lovelace: 100n * ADA } });
+  const live = new Map([bigPool("01"), bigPool("02")].map((p) => [p.poolId, p]));
+  const priced = pricePools(vault, live, NOW);
+  const asked: unknown[] = [];
+  const withVault = makeRoutes({
+    config, store, poller,
+    advise: async (o) => {
+      asked.push(o);
+      const decision = decide({ vault, pools: live, yields: [], exitYields: [], now: NOW });
+      return { at: "now", vault, priced, worth: valueVault(vault, priced), decision };
+    },
+  });
+  const ask = async (url: string) => {
+    const r = await dispatch(withVault, "GET", url);
+    return { status: r.status, body: JSON.parse(toJson(r.body)) };
+  };
+
+  test("the vault, its decision and the previews", async () => {
+    expect((await ask("/vault")).body).toMatchObject({ ref: vault.ref, nav: String(100n * ADA), pools: [{ index: 0, stalePrice: null }, { index: 1 }] });
+    expect((await ask("/vault/decision?window=2h&exitWindow=3d")).body).toMatchObject({ vault: vault.ref, action: "hold", trades: [] });
+    expect(asked.at(-1)).toEqual({ windowMs: 2 * HOUR, exitWindowMs: 72 * HOUR });
+    expect((await ask(`/vault/preview/deposit?amount=${10n * ADA}`)).body.shares).toBe(String(10n * ADA));
+    expect((await ask(`/vault/preview/withdraw?shares=${99n * ADA}`)).body).toMatchObject({ lovelace: String(99n * ADA), needsSale: true });
+    expect((await ask("/vault/preview/withdraw")).status).toBe(400);
+    expect((await ask("/vault/preview/deposit?amount=0")).status).toBe(400);
+    expect((await ask("/vault/decision?exitWindow=never")).status).toBe(400);
+  });
+
+  test("without a devnet or a vault, they say so", async () => {
+    const r = await get("/vault/decision");
+    expect(r.status).toBe(404);
+    expect(r.body.error).toMatch(/INDEXER_URL/);
   });
 });

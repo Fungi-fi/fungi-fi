@@ -1043,13 +1043,14 @@ export async function buildBatchTx(
     datums?: DatumResolver;
     /** The chain's forecast horizon: caps the validity range (batchValidity). */
     horizonMs?: bigint;
+    /** Now, in POSIX ms; the clock's if left out. */
+    now?: bigint;
   },
   pool: PoolUtxo,
   orders: readonly OrderUtxo[],
 ) {
   const batcher = walletKeyHash(await client.address());
-  const now = BigInt(Date.now());
-  const { from, to } = batchValidity(now, ctx.horizonMs);
+  const { from, to } = batchValidity(ctx.now ?? BigInt(Date.now()), ctx.horizonMs);
   const plan = planBatch(pool, orders, batchTimeApproximation(from, to), ctx.volFee);
 
   let tx = client

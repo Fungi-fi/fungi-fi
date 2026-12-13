@@ -28,6 +28,8 @@ export type Connection = {
 export type Config = {
   pollIntervalMs: number;
   port: number;
+  /** The address to listen on. The keeper acts on what is served, and nothing here asks who is there. */
+  host: string;
   /** The fungi-fi project root. */
   projectDir: string;
   dbPath: string;
@@ -71,6 +73,7 @@ function build(env: Record<string, string | undefined>): Config {
   return {
     pollIntervalMs: parseInterval(blank(env.POLL_INTERVAL) ?? DEFAULT_POLL_INTERVAL),
     port,
+    host: blank(env.LISTEN_HOST) ?? "127.0.0.1",
     projectDir: resolve(blank(env.FUNGI_FI_DIR) ?? ".."),
     dbPath: blank(env.DB_PATH) ?? "./porcini.sqlite",
     explicit: { indexerUrl: noSlash(blank(env.INDEXER_URL)), yaciAdminUrl: noSlash(blank(env.YACI_ADMIN_URL)) },

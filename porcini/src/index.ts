@@ -1,17 +1,39 @@
 // Porcini: polls the devnet's Minswap V2 pools, stores snapshots in SQLite,
 // and serves them over HTTP. See README.md.
+import { makeAdvisor } from "./advisor.js";
 import { loadConfig, readConnection } from "./config.js";
 import { Store } from "./db.js";
 import { Poller } from "./poller.js";
 import { startServer } from "./server.js";
-import { makeSnapshotTask } from "./snapshot.js";
+import { errorMessage, makeSnapshotTask } from "./snapshot.js";
 
 const config = loadConfig();
 const store = new Store(config.dbPath);
-const poller = new Poller(makeSnapshotTask({ config, store }), config.pollIntervalMs);
-const server = await startServer({ config, store, poller });
+const advise = makeAdvisor({ config, store });
+const snapshot = makeSnapshotTask({ config, store });
 
-console.log(`[porcini] listening on http://localhost:${config.port}`);
+/** Say what the vault's manager should do, when it changes. */
+let lastAdvice = "";
+async function logAdvice() {
+  let advice: string;
+  try {
+    const { action, reason } = (await advise()).decision;
+    advice = `${action}: ${reason}`;
+  } catch (e) {
+    advice = errorMessage(e);
+  }
+  if (advice !== lastAdvice) console.log(`[porcini] vault: ${advice}`);
+  lastAdvice = advice;
+}
+
+const poller = new Poller(async () => {
+  const row = await snapshot();
+  if (row.status === "ok") await logAdvice();
+  return row;
+}, config.pollIntervalMs);
+const server = await startServer({ config, store, poller, advise });
+
+console.log(`[porcini] listening on http://${config.host}:${config.port}`);
 console.log(
   `[porcini] polling every ${config.pollIntervalMs / 1000}s; indexer ${readConnection(config).indexerUrl ?? "(not set yet)"}; db ${config.dbPath}`,
 );

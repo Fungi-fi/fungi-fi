@@ -201,9 +201,11 @@ The SDK's collateral is a fixed 5 ADA, so the small fee rise doesn't affect it.
 
 ## What is still unlike mainnet
 
-- **The vault.** `txValidator` approves anything. The real vault must at
-  least require, in any transaction spending it, that an order it funds names
-  the vault as canceller and receivers with the right datum.
+- **The vault.** `txValidator` approves anything. The real vault is specified
+  in [`vault.md`](vault.md): it only sends orders that return to it without a
+  datum, and that its own script can cancel. It has its own transactions and
+  commands (`just vault`); `txValidator` is the owner in everything on this page,
+  and stays for the flows that the vault doesn't allow.
 - **Who has the inline datum.** Minswap's batchers on mainnet see only `h` in
   an `EODInlineDatum` order. Whether and how they find the datum is not
   verified. It could come from an indexer that saw it, or from a datum

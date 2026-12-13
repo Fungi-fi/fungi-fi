@@ -10,12 +10,14 @@
 import { Address } from "@evolution-sdk/evolution";
 import { describe, expect, it } from "vitest";
 
+import { makeAdvisor } from "./advisor.js";
 import { createProviderClient } from "./chain.js";
 import { loadConfig, readConnection } from "./config.js";
 import { Store } from "./db.js";
 import { loadDeployment } from "./deployment.js";
 import { poolFromRow, quoteDeposit, quoteZapOut } from "./quote.js";
 import { makeSnapshotTask } from "./snapshot.js";
+import { NoVault } from "./vault-state.js";
 
 const config = loadConfig({ ...process.env, POLL_INTERVAL: "1m" });
 const connection = readConnection(config);
@@ -62,6 +64,21 @@ const PROBE = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
       expect(row.error).toContain("no Minswap deployment");
     }
     store.close();
+  });
+
+  it("reads the vault and decides, if there is one", { timeout: 60_000 }, async () => {
+    const store = new Store(":memory:");
+    try {
+      const a = await makeAdvisor({ config, store })();
+      expect(a.worth?.nav ?? 1n).toBeGreaterThan(0n);
+      expect(a.decision.reason).not.toBe("");
+      // With no history, it can't want to invest
+      expect(a.decision.trades.filter((t) => t.type === "zap-in")).toEqual([]);
+    } catch (e) {
+      if (!(e instanceof NoVault)) throw e;
+    } finally {
+      store.close();
+    }
   });
 
   it("quotes a 100 ADA deposit and its zap-out on every live ADA pool", { timeout: 60_000 }, async () => {

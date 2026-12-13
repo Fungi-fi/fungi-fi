@@ -163,7 +163,8 @@ just minswap-liquidity pool ada <policyId>.<nameHex>   # one pool's balances and
 | `quote.ts` | "If I deposit / withdraw / zap out this, what do I get, and what's the worst case after slippage?" |
 | `yield.ts` | "How much has each pool actually earned for its LPs lately?" (from Porcini's saved history) |
 | `strategy.ts` | "Which pools are worth it after costs and risk? Where should this ADA go? Is moving worth the fees?" Cautious by default: caps per pool, no tiny positions, no moving unless it clearly pays |
-| `vault.ts` | "A user deposits X: how many vault shares do they get? They withdraw: what do they get back, and what's our fee?" Fees only come out of profit above their previous high, never out of the deposit itself |
+| `vault.ts`, `vault-state.ts` | "What is the vault worth, what does it hold, and which users are waiting?" Read from the chain, with the vault contract's own maths |
+| `decide.ts` | "What should the vault's manager do now?" Collect, settle, sell for a withdrawal, move, invest, or nothing. See it with `just -f porcini/Justfile report vault` |
 
 **The hand-off:** the brain outputs a list of actions (`deposit` / `withdraw` / `zap-out` + pool + exact amounts). It uses the same field names as Rhys's transaction code, so his code can carry them out directly.
 
@@ -293,7 +294,7 @@ How to read it:
 
 1. Your fee table (≈98 ADA in total) vs 0.3% of the 16,221 ADA volume (≈48.7 ADA): which line is off?
 2. What will the vault's datum and redeemer look like? The brain's vault math should match them.
-3. Who runs the "keeper" that turns the brain's actions into transactions: your code, or a new component?
+3. ~~Who runs the "keeper" that turns the brain's actions into transactions?~~ `just vault keeper` in `off-chain/`. It asks before each transaction; running it unattended comes later.
 4. Fee levels: what % of profit, and do we want deposit/withdraw fees at all?
 5. Which wallet collects fungi-fi's fees: account 4?
 
