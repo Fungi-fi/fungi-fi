@@ -12,9 +12,10 @@ use bonsai/v2/common.{
   Params, holder_at, holds_at, is_registration, params_at, price_pool,
 }
 use bonsai/v2/datums.{
-  DexOrderOut, Indices, PendingOrder, RebalanceRedeemer, VaultDatum,
+  DexOrderOut, Indices, PendingOrder, RebalanceRedeemer, Valuation, VaultDatum,
 }
 use bonsai/v2/fees
+use bonsai/v2/valuation.{value_holdings}
 use cardano/address.{Address, Credential, Script, VerificationKey}
 use cardano/assets.{Assets, Lovelace}
 use cardano/certificate.{Certificate}
@@ -27,7 +28,15 @@ use cardano/transaction.{InlineDatum, Input, Output, Transaction}
 validator rebalance(params_st: AssetClass, vault_st: AssetClass) {
   withdraw(redeemer: RebalanceRedeemer, _own: Credential, tx: Transaction) {
     let Transaction { inputs, reference_inputs, outputs, .. } = tx
-    let RebalanceRedeemer { indices, manager_in, treasury_out, returns, orders }
+    let  
+        RebalanceRedeemer {
+          indices,
+          manager_in,
+          treasury_out,
+          returns,
+          orders,
+          valuations,
+        }
       = redeemer
     let Indices { params_ref, vault_in, vault_out } = indices
 
@@ -59,11 +68,15 @@ validator rebalance(params_st: AssetClass, vault_st: AssetClass) {
       vault.address.payment_credential,
       params,
     )
-    let (fee, invested, cost) = fees.realise(
-      old.invested,
-      old.cost,
+    let fee, invested, cost <- realise(
+      valuations,
+      value,
       assets.lovelace_of(value) - assets.lovelace_of(vault.value) - sent,
-      params.perf_fee,
+      old,
+      vault_st,
+      params,
+      reference_inputs,
+      now,
     )
 
     let value, pending, has_zap_in <- send_orders(
@@ -115,6 +128,54 @@ validator rebalance(params_st: AssetClass, vault_st: AssetClass) {
 // The functions below are in continuation-passing style, so that all of their checks
 // run before the result can be used: Aiken doesn't evaluate a binding that the taken
 // branch doesn't use.
+
+// ## Performance fee
+
+/// Returns the fee, what is invested, and its cost. `value` is the vault's with
+/// everything that came back, and `received` the lovelace in it minus what was sent.
+fn realise(
+  valuations: Option<List<Valuation>>,
+  value: Assets,
+  received: Lovelace,
+  old: VaultDatum,
+  vault_st: AssetClass,
+  params: Params,
+  reference_inputs: List<Input>,
+  now: POSIXTime,
+  return: fn(Lovelace, Lovelace, Lovelace) -> Bool,
+) -> Bool {
+  when valuations is {
+    None ->
+      return(
+        0,
+        if received < old.invested {
+          old.invested - received
+        } else {
+          0
+        },
+        old.cost - received,
+      )
+    Some(valuations) -> {
+      let _, invested <- value_holdings(
+        assets.flatten(value),
+        valuations,
+        0,
+        0,
+        vault_st,
+        params,
+        reference_inputs,
+        now,
+      )
+      let (fee, cost) = fees.realise(
+        invested,
+        old.cost,
+        received,
+        params.perf_fee,
+      )
+      return(fee, invested, cost)
+    }
+  }
+}
 
 // ## Returns
 

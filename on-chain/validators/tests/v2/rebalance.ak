@@ -7,7 +7,8 @@ use bonsai/v1/common.{to_value} as v1_common
 use bonsai/v1/datums.{PoolConfig, Rational} as v1_datums
 use bonsai/v1/dex.{DexStep, StepRemove, StepSwap, StepZapIn, StepZapOut}
 use bonsai/v2/datums.{
-  DexOrderOut, Indices, ParamsDatum, PendingOrder, RebalanceRedeemer, VaultDatum,
+  DexOrderOut, Indices, ParamsDatum, PendingOrder, RebalanceRedeemer, Valuation,
+  VaultDatum,
 }
 use cardano/address.{Address, Script}
 use cardano/assets.{Assets}
@@ -666,18 +667,25 @@ test empty_zap_out() fail {
   unwind_with(zap_out_y(0, 1), value(1, []), remove_y_value(0), params())
 }
 
-/// All the earnings are realised at once, in a single round
+/// The earnings are realised at once, in a single round
 test zap_out_is_collected() {
   let pending = PendingOrder {
     sent: to_value(value(4_000_000, [(lp_x, 3_900_000_000)])),
     min_return: to_value(value(3_960_000_000, [])),
   }
   let before = VaultDatum { ..unwinding(), pending: [pending] }
-  // 3,988 + 2 Ada, for 4 sent: 3,986 received, 996.5 of earnings
+  // 3,988 + 2 Ada, for 4 sent: 3,986 received. 14,986 of 59,986 are earnings, so about
+  // 995.8 of it.
   run(
-    RebalanceRedeemer { ..example.collect(), returns: [0] },
+    RebalanceRedeemer {
+      ..example.collect(),
+      valuations: Some(
+        [example.value_x(36_000_000_000), example.value_y(20_000_000_000)],
+      ),
+    },
     Transaction {
       ..example.collect_tx(),
+      reference_inputs: example.market_refs(t1 + 1_200_000),
       inputs: [
         vault_input(unwinding_value(), before),
         input(1, return_output(value(3_990_000_000, []))),
@@ -686,17 +694,17 @@ test zap_out_is_collected() {
       outputs: [
         vault_output(
           vault_value(
-            12_142_350_000,
+            12_142_419_772,
             [(lp_x, 35_100_000_000), (lp_y, 3_125_000_000)],
           ),
           VaultDatum {
             ..settled(),
-            invested: 56_014_000_000,
-            cost: 42_010_500_000,
+            invested: 56_000_000_000,
+            cost: 42_009_802_287,
             last_activity: t1 + 1_200_000,
           },
         ),
-        output(wallet(treasury_key), value(99_650_000, [])),
+        output(wallet(treasury_key), value(99_580_228, [])),
       ],
     },
   )
@@ -844,7 +852,7 @@ test more_inputs_than_returns() fail {
 }
 
 /// Everything else is valid, but the order would be forgotten: what it returns later
-/// wouldn't be missed. The 2 Ada count as received, so there's a fee.
+/// wouldn't be missed. The 2 Ada count as received.
 test return_is_not_matched() fail {
   run(
     RebalanceRedeemer { ..example.collect(), returns: [-1] },
@@ -852,15 +860,14 @@ test return_is_not_matched() fail {
       ..example.collect_tx(),
       outputs: [
         vault_output(
-          assets.merge(collected_value(), assets.from_lovelace(-50_000)),
+          collected_value(),
           VaultDatum {
             ..settled(),
             invested: 59_998_000_000,
-            cost: 44_998_500_000,
+            cost: 44_998_000_000,
             last_activity: t1 + 1_200_000,
           },
         ),
-        output(wallet(treasury_key), value(50_000, [])),
       ],
     },
   )
@@ -879,15 +886,14 @@ test donation_alone() {
       ],
       outputs: [
         vault_output(
-          assets.merge(collected_value(), assets.from_lovelace(-50_000)),
+          collected_value(),
           VaultDatum {
             ..settled(),
             invested: 59_998_000_000,
-            cost: 44_998_500_000,
+            cost: 44_998_000_000,
             last_activity: t1 + 1_200_000,
           },
         ),
-        output(wallet(treasury_key), value(50_000, [])),
       ],
     },
   )
@@ -989,15 +995,163 @@ fn unwound_with(treasury: Output) -> Bool {
 }
 
 test fee_is_paid() {
-  unwound_with(output(wallet(treasury_key), value(52_400_001, [])))
+  unwound_with(output(wallet(treasury_key), value(52_651_119, [])))
 }
 
 test fee_is_not_paid_in_full() fail {
-  unwound_with(output(wallet(treasury_key), value(52_399_999, [])))
+  unwound_with(output(wallet(treasury_key), value(52_651_117, [])))
 }
 
 test fee_is_paid_to_someone_else() fail {
-  unwound_with(output(wallet(manager_key), value(52_400_000, [])))
+  unwound_with(output(wallet(manager_key), value(52_651_118, [])))
+}
+
+fn valued_with(valuations: Option<List<Valuation>>) -> RebalanceRedeemer {
+  RebalanceRedeemer { ..example.unwound(), valuations }
+}
+
+/// What was valued must be what the vault holds now
+test fee_without_one_asset() fail {
+  run(
+    valued_with(
+      Some([example.value_x(36_000_000_000), example.value_y(20_000_000_000)]),
+    ),
+    example.unwound_tx(),
+  )
+}
+
+test fee_with_a_wrong_value() fail {
+  run(
+    valued_with(
+      Some(
+        [
+          example.value_x(36_000_000_001),
+          example.value_y(20_000_000_000),
+          example.value_x(0),
+        ],
+      ),
+    ),
+    example.unwound_tx(),
+  )
+}
+
+test fee_at_an_old_price() fail {
+  run(
+    example.unwound(),
+    Transaction {
+      ..example.unwound_tx(),
+      reference_inputs: example.market_refs(t1),
+    },
+  )
+}
+
+fn unwound_to(lovelace: Int, invested: Int, cost: Int) -> Transaction {
+  let tx = example.unwound_tx()
+  expect [vault_after, _] = tx.outputs
+  Transaction {
+    ..tx,
+    outputs: [
+      vault_output(
+        assets.merge(
+          vault_after.value,
+          assets.from_lovelace(lovelace - assets.lovelace_of(vault_after.value)),
+        ),
+        VaultDatum {
+          ..settled(),
+          invested,
+          cost,
+          last_activity: t1 + 1_200_000,
+        },
+      ),
+    ],
+  }
+}
+
+/// Taking in never needs a price. The earnings stay in the cost.
+test fee_is_left_for_later() {
+  let tx = unwound_to(10_356_000_000, 57_904_000_000, 42_904_000_000)
+  run(
+    valued_with(None),
+    Transaction { ..tx, reference_inputs: [params_ref(params())] },
+  )
+}
+
+/// But not hidden
+test fee_is_left_out_of_the_cost() fail {
+  run(
+    valued_with(None),
+    unwound_to(10_356_000_000, 57_904_000_000, 43_430_511_182),
+  )
+}
+
+/// The same, for a vault with another datum
+fn unwound_after(old: VaultDatum, invested: Int, cost: Int) -> Transaction {
+  unwound_to(10_356_000_000, invested, cost)
+    |> with_input(0, vault_input(unwinding_value(), old))
+}
+
+/// It was worth 70,000 when it was last settled, and cost 62,000. Now it's worth
+/// 60,096 with what was received, so nothing was earned.
+test no_fee_on_a_gain_that_is_gone() {
+  run(
+    example.unwound(),
+    unwound_after(
+      VaultDatum {
+        ..unwinding(),
+        invested: 70_000_000_000,
+        cost: 62_000_000_000,
+      },
+      58_000_000_000,
+      59_904_000_000,
+    ),
+  )
+}
+
+/// Everything is sold, for 3,986 Ada: no price is needed to know what was earned
+fn sold_everything(cost: Int, fee: Int, cost_after: Int) -> Bool {
+  let pending = PendingOrder {
+    sent: to_value(value(4_000_000, [(lp_x, 3_900_000_000)])),
+    min_return: to_value(value(3_960_000_000, [])),
+  }
+  let before = VaultDatum {
+    ..unwinding(),
+    // As of the latest settlement: it doesn't matter
+    invested: 9_999_000_000,
+    cost,
+    pending: [pending],
+  }
+  run(
+    RebalanceRedeemer { ..example.collect(), valuations: Some([]) },
+    Transaction {
+      ..example.collect_tx(),
+      inputs: [
+        vault_input(vault_value(1_000_000_000, []), before),
+        input(1, return_output(value(3_990_000_000, []))),
+        manager_input(),
+      ],
+      outputs: [
+        vault_output(
+          vault_value(4_990_000_000 - fee, []),
+          VaultDatum {
+            ..before,
+            invested: 0,
+            cost: cost_after,
+            pending: [],
+            last_activity: t1 + 1_200_000,
+          },
+        ),
+        output(wallet(treasury_key), value(fee, [])),
+      ],
+    },
+  )
+}
+
+test everything_is_sold_with_a_profit() {
+  sold_everything(3_886_000_000, 10_000_000, 0)
+}
+
+test everything_is_sold_with_a_loss() {
+  sold_everything(4_086_000_000, 0, 100_000_000)
 }
 
 /// The treasury's output can't be one of the orders, if it was at a DEX's address

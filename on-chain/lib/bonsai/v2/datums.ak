@@ -54,10 +54,10 @@ pub type VaultDatum {
   /// Value of the vault after the latest `settle`, without the fee on its earnings
   nav: Lovelace,
   /// Value of everything but Ada at the latest `settle`, adjusted by what was traded
-  /// since then
+  /// since then. Only for information: no script relies on it.
   invested: Lovelace,
-  /// What was paid for it. It's more than `invested` after a loss, and can be
-  /// negative after selling for more than that value. See `bonsai/v2/fees`.
+  /// What was paid for it. It's more than its value after a loss, and can be negative
+  /// after a sale that didn't pay the fee. See `bonsai/v2/fees`.
   cost: Lovelace,
   /// The DEX orders in flight
   pending: List<PendingOrder>,
@@ -151,6 +151,10 @@ pub type RebalanceRedeemer {
   /// among those that remain, or a negative number if there's none
   returns: List<Int>,
   orders: List<DexOrderOut>,
+  /// What the vault holds once everything was taken in, as for `settle`, to pay the fee
+  /// on what was sold. With `None`, no fee is paid and it's left for a later sale, so
+  /// that taking in never depends on the prices.
+  valuations: Option<List<Valuation>>,
 }
 
 /// In ascending order of `pool_idx`: there can only be one for each pool.

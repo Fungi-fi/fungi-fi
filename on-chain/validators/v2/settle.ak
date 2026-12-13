@@ -2,17 +2,16 @@ use aiken/collection/list
 use bonsai/types.{AssetClass}
 use bonsai/utils.{inline_datum}
 use bonsai/v1/common.{mints, quantity, time_range} as v1_common
-use bonsai/v1/datums.{POSIXTime, Shares} as v1_datums
+use bonsai/v1/datums.{Shares} as v1_datums
 use bonsai/v1/nav
-use bonsai/v2/common.{
-  Params, holder_at, holds_at, is_registration, params_at, price_pool,
-}
+use bonsai/v2/common.{holder_at, holds_at, is_registration, params_at}
 use bonsai/v2/datums.{
-  Deposit, Indices, Order, SettleRedeemer, Valuation, VaultDatum, Withdraw,
+  Deposit, Indices, Order, SettleRedeemer, VaultDatum, Withdraw,
 }
 use bonsai/v2/fees
+use bonsai/v2/valuation.{value_holdings}
 use cardano/address.{Credential, Script, VerificationKey}
-use cardano/assets.{AssetName, Lovelace, PolicyId}
+use cardano/assets.{Lovelace}
 use cardano/certificate.{Certificate}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction}
 
@@ -94,85 +93,6 @@ validator settle(params_st: AssetClass, vault_st: AssetClass) {
 // The functions below are in continuation-passing style, so that all of their checks
 // run before the result can be used: Aiken doesn't evaluate a binding that the taken
 // branch doesn't use.
-
-/// Every asset that is held must be valued, in the order of the vault's value. Returns
-/// the lovelace, and the value of everything else.
-fn value_holdings(
-  holdings: List<(PolicyId, AssetName, Int)>,
-  valuations: List<Valuation>,
-  lovelace: Lovelace,
-  invested: Lovelace,
-  vault_st: AssetClass,
-  params: Params,
-  reference_inputs: List<Input>,
-  now: POSIXTime,
-  return: fn(Lovelace, Lovelace) -> Bool,
-) -> Bool {
-  when holdings is {
-    [] -> {
-      expect (valuations == [])?
-      return(lovelace, invested)
-    }
-    [(policy_id, asset_name, amount), ..rest] ->
-      if policy_id == assets.ada_policy_id {
-        value_holdings(
-          rest,
-          valuations,
-          amount,
-          invested,
-          vault_st,
-          params,
-          reference_inputs,
-          now,
-          return,
-        )
-      } else if (policy_id, asset_name) == vault_st {
-        value_holdings(
-          rest,
-          valuations,
-          lovelace,
-          invested,
-          vault_st,
-          params,
-          reference_inputs,
-          now,
-          return,
-        )
-      } else {
-        expect  
-            [Valuation { pool_idx, pool_ref, oracle_ref, value }, ..valuations]
-          = valuations
-        let pool, view, price <- price_pool(
-          params,
-          reference_inputs,
-          pool_idx,
-          pool_ref,
-          oracle_ref,
-          now,
-        )
-        let asset = (policy_id, asset_name)
-        let value = if asset == pool.lp_asset {
-          expect nav.is_fair_value(value, amount, view, price)?
-          value
-        } else {
-          // Left from removing liquidity, and not swapped yet
-          expect (asset == pool.asset_b)?
-          amount * price.num / price.den
-        }
-        value_holdings(
-          rest,
-          valuations,
-          lovelace,
-          invested + value,
-          vault_st,
-          params,
-          reference_inputs,
-          now,
-          return,
-        )
-      }
-  }
-}
 
 /// Returns the lovelace that was deposited minus what was withdrawn, and the shares
 /// that were minted minus those that were burned.

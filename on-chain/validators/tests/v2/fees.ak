@@ -19,42 +19,46 @@ test nothing_set_aside_after_a_loss() {
 
 /// A quarter of what is sold are earnings
 test selling_with_a_gain() {
-  realise(60_000, 45_000, 6_000, ten_percent) == (150, 54_000, 40_500)
+  realise(54_000, 45_000, 6_000, ten_percent) == (150, 40_500)
 }
 
 test selling_everything() {
-  realise(60_000, 45_000, 60_000, ten_percent) == (1_500, 0, 0)
+  realise(0, 45_000, 60_000, ten_percent) == (1_500, 0)
 }
 
-/// The rest of the gain stays in the negative cost, for the next time
-test selling_for_more_than_expected() {
-  realise(60_000, 45_000, 61_000, ten_percent) == (1_500, 0, -1_000)
+test selling_everything_for_its_cost() {
+  realise(0, 45_000, 45_000, ten_percent) == (0, 0)
 }
 
-/// Nothing is left to compare with, until the vault is valued again
-test selling_what_is_not_invested() {
-  realise(0, -1_000, 500, ten_percent) == (0, 0, -1_500)
+/// It was worth more when the vault was last valued, which doesn't matter
+test selling_everything_at_a_loss() {
+  realise(0, 45_000, 44_000, ten_percent) == (0, 1_000)
 }
 
 test selling_with_a_loss() {
-  realise(45_000, 60_000, 5_000, ten_percent) == (0, 40_000, 55_000)
+  realise(40_000, 60_000, 5_000, ten_percent) == (0, 55_000)
 }
 
 /// The loss of 15,000 is first recovered
 test recovering_from_a_loss() {
-  let (_, invested, cost) = realise(45_000, 60_000, 5_000, ten_percent)
+  let (_, cost) = realise(40_000, 60_000, 5_000, ten_percent)
   and {
-    unrealised(invested + 15_000, cost, ten_percent) == 0,
-    unrealised(invested + 15_010, cost, ten_percent) == 1,
+    unrealised(40_000 + 15_000, cost, ten_percent) == 0,
+    unrealised(40_000 + 15_010, cost, ten_percent) == 1,
   }
 }
 
+/// An earlier sale didn't pay the fee on its 1,000 of earnings
+test selling_what_was_left_for_later() {
+  realise(0, -1_000, 500, ten_percent) == (150, 0)
+}
+
 test adding_liquidity() {
-  realise(60_000, 45_000, -1_002, ten_percent) == (0, 61_002, 46_002)
+  realise(61_000, 45_000, -1_002, ten_percent) == (0, 46_002)
 }
 
 test nothing_received() {
-  realise(60_000, 45_000, 0, ten_percent) == (0, 60_000, 45_000)
+  realise(60_000, 45_000, 0, ten_percent) == (0, 45_000)
 }
 
 // ## Properties
@@ -149,25 +153,62 @@ fn nav(lovelace: Int, invested: Int, cost: Int, perf_fee: Rational) -> Int {
 test paying_does_not_change_the_nav(case via cases) {
   let Case { invested, cost, received, perf_fee } = case
   let before = nav(0, invested, cost, perf_fee)
-  let (fee, invested, cost) = realise(invested, cost, received, perf_fee)
-  let after = nav(received - fee, invested, cost, perf_fee)
+  let remaining = invested - received
+  let (fee, cost) = realise(remaining, cost, received, perf_fee)
+  let after = nav(received - fee, remaining, cost, perf_fee)
   // Rounding
   math.abs(after - before) <= 1
 }
 
+/// Nor does leaving it for later
+test not_paying_does_not_change_the_nav(case via cases) {
+  let Case { invested, cost, received, perf_fee } = case
+  nav(received, invested - received, cost - received, perf_fee) == nav(
+    0,
+    invested,
+    cost,
+    perf_fee,
+  )
+}
+
 test fee_is_at_most_what_was_set_aside(case via cases) {
   let Case { invested, cost, received, perf_fee } = case
-  let (fee, _, _) = realise(invested, cost, received, perf_fee)
+  let (fee, _) = realise(invested - received, cost, received, perf_fee)
   fee >= 0 && fee <= unrealised(invested, cost, perf_fee)
 }
 
 /// Selling it in two parts doesn't avoid the fee
 test fee_is_the_same_in_parts(case via cases) {
   let Case { invested, cost, received, perf_fee } = case
-  let (all, _, _) = realise(invested, cost, invested, perf_fee)
-  let (first, invested, cost) = realise(invested, cost, received, perf_fee)
-  let (second, _, _) = realise(invested, cost, invested, perf_fee)
+  let remaining = invested - received
+  let (all, _) = realise(0, cost, invested, perf_fee)
+  let (first, cost) = realise(remaining, cost, received, perf_fee)
+  let (second, _) = realise(0, cost, remaining, perf_fee)
   math.abs(first + second - all) <= 1
+}
+
+/// Neither does leaving it for later
+test fee_is_the_same_when_paid_later(case via cases) {
+  let Case { invested, cost, received, perf_fee } = case
+  let (all, _) = realise(0, cost, invested + 1, perf_fee)
+  let (later, _) = realise(
+    0,
+    cost - received,
+    invested + 1 - received,
+    perf_fee,
+  )
+  later == all
+}
+
+/// Once everything is sold, the fee is on what was really earned
+test no_fee_without_a_profit(case via cases) {
+  let Case { invested, cost, received, perf_fee } = case
+  let (fee, left) = realise(0, cost, received, perf_fee)
+  if received > cost {
+    fee == ( received - cost ) * perf_fee.num / perf_fee.den && left == 0
+  } else {
+    fee == 0 && left == cost - received && invested > 0
+  }
 }
 
 test losses_are_carried(case via cases) {
@@ -175,6 +216,7 @@ test losses_are_carried(case via cases) {
   // Always a loss
   let cost = invested + cost
   let loss = cost - invested
-  let (fee, invested, cost) = realise(invested, cost, received, perf_fee)
-  fee == 0 && cost - invested == loss
+  let remaining = invested - received
+  let (fee, cost) = realise(remaining, cost, received, perf_fee)
+  fee == 0 && cost - remaining == loss
 }

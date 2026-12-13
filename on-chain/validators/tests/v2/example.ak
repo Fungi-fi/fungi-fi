@@ -343,6 +343,7 @@ pub fn send() -> RebalanceRedeemer {
         position: 20_000_000_000,
       },
     ],
+    valuations: None,
   }
 }
 
@@ -369,6 +370,7 @@ pub fn collect() -> RebalanceRedeemer {
     treasury_out: 1,
     returns: [0],
     orders: [],
+    valuations: None,
   }
 }
 
@@ -461,7 +463,8 @@ pub fn unwind_tx() -> Transaction {
 }
 
 /// The returns come in another order. 2,002 + 102 Ada came back, for 8 sent: 2,096
-/// were received, a quarter of which are earnings. The fee is 10% of those 524.
+/// were received. What remains is worth 58,000, so 15,096 of 60,096 are earnings, and
+/// about 526.5 of what was received. The fee is 10% of that.
 pub fn unwound_tx() -> Transaction {
   Transaction {
     ..collect_tx(),
@@ -471,10 +474,11 @@ pub fn unwound_tx() -> Transaction {
       input(2, return_output(value(102_000_000, []))),
       manager_input(),
     ],
+    reference_inputs: market_refs(t1 + 1_200_000),
     outputs: [
       vault_output(
         vault_value(
-          10_303_600_000,
+          10_303_348_882,
           [
             (lp_x, 35_100_000_000), (lp_y, 3_125_000_000),
             (token_x, 8_000_000_000),
@@ -482,18 +486,34 @@ pub fn unwound_tx() -> Transaction {
         ),
         VaultDatum {
           ..settled(),
-          invested: 57_904_000_000,
-          cost: 43_428_000_000,
+          invested: 58_000_000_000,
+          cost: 43_430_511_182,
           last_activity: t1 + 1_200_000,
         },
       ),
-      output(wallet(treasury_key), value(52_400_000, [])),
+      output(wallet(treasury_key), value(52_651_118, [])),
     ],
   }
 }
 
 pub fn unwound() -> RebalanceRedeemer {
-  RebalanceRedeemer { ..collect(), manager_in: Some(3), returns: [1, 0] }
+  RebalanceRedeemer {
+    ..collect(),
+    manager_in: Some(3),
+    returns: [1, 0],
+    valuations: Some(
+      [value_x(36_000_000_000), value_y(20_000_000_000), value_x(0)],
+    ),
+  }
+}
+
+/// `market_refs` has the pool and its price
+pub fn value_x(value: Lovelace) -> Valuation {
+  Valuation { pool_idx: 0, pool_ref: 1, oracle_ref: 2, value }
+}
+
+pub fn value_y(value: Lovelace) -> Valuation {
+  Valuation { pool_idx: 1, pool_ref: 3, oracle_ref: 4, value }
 }
 
 // ## Exit
