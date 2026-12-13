@@ -2,19 +2,19 @@
 //// `tests/enoki/example`.
 
 use aiken/interval
-use bonsai/types.{AssetClass}
-use bonsai/v1/common.{to_value} as v1_common
-use bonsai/v1/datums.{PoolConfig, Rational} as v1_datums
-use bonsai/v1/dex.{DexStep, StepRemove, StepSwap, StepZapIn, StepZapOut}
-use bonsai/v2/datums.{
-  DexOrderOut, Indices, ParamsDatum, PendingOrder, RebalanceRedeemer, Valuation,
-  VaultDatum,
-}
 use cardano/address.{Address, Script}
 use cardano/assets.{Assets}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction, placeholder}
 use enoki/rebalance
+use enoki/types.{AssetClass}
+use enoki/v1/common.{to_value} as v1_common
+use enoki/v1/datums.{PoolConfig, Rational} as v1_datums
+use enoki/v1/dex.{DexStep, StepRemove, StepSwap, StepZapIn, StepZapOut}
+use enoki/v2/datums.{
+  DexOrderOut, Indices, ParamsDatum, PendingOrder, RebalanceRedeemer, Valuation,
+  VaultDatum,
+}
 use minswap/types.{OAMSignature,
   OrderAuthorizationMethod, OrderDatum} as minswap
 use tests/enoki/example.{

@@ -1,4 +1,4 @@
-//// Datums and redeemers of Bonsai v1. See §4 of `validatorSpecs.md`.
+//// Datums and redeemers of Enoki V1.
 ////
 //// Records are encoded as plain lists (`@list`), and sums as constructors.
 ////
@@ -10,9 +10,9 @@
 //// > and `concat` are fine, since they don't look at the elements.
 
 use aiken/crypto.{VerificationKeyHash}
-use bonsai/types.{AssetClass}
 use cardano/address.{Address, Credential}
 use cardano/assets.{AssetName, Lovelace, PolicyId}
+use enoki/types.{AssetClass}
 
 /// Share token base units
 pub type Shares =
@@ -87,7 +87,7 @@ pub type ScriptRefs {
   dex_owner: Option<Credential>,
 }
 
-/// Selects the adapter in `bonsai/v1/dex`. The order of the constructors is
+/// Selects the adapter in `enoki/v1/dex`. The order of the constructors is
 /// permanent.
 pub type DexId {
   MinswapV2
@@ -187,7 +187,7 @@ pub type Order {
 // ## Redeemers
 //
 // Lists of inputs and outputs must be in ascending order of their index. See
-// `bonsai/v1/common`.
+// `enoki/v1/common`.
 
 pub type StateRedeemer {
   /// Takes the NAV, and charges the performance fee. One valuation for each LP

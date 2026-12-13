@@ -2,18 +2,18 @@
 //// `tests/enoki/example`.
 
 use aiken/interval
-use bonsai/types.{AssetClass}
-use bonsai/v1/common.{to_value} as v1_common
-use bonsai/v1/datums.{PoolConfig, Rational} as v1_datums
-use bonsai/v2/datums.{
-  Action, Deposit, Indices, Order, ParamsDatum, PendingOrder, SettleRedeemer,
-  Valuation, VaultDatum, Withdraw,
-}
 use cardano/address.{Script}
 use cardano/assets.{Assets}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{Input, Output, Transaction, placeholder}
 use enoki/settle
+use enoki/types.{AssetClass}
+use enoki/v1/common.{to_value} as v1_common
+use enoki/v1/datums.{PoolConfig, Rational} as v1_datums
+use enoki/v2/datums.{
+  Action, Deposit, Indices, Order, ParamsDatum, PendingOrder, SettleRedeemer,
+  Valuation, VaultDatum, Withdraw,
+}
 use tests/enoki/example.{
   alice_order, bob_order, initial, initial_value, order, order_output, orders,
   other_hash, params, params_ref, settle_hash, settled, settled_value, share,

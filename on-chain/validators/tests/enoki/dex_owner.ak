@@ -1,10 +1,10 @@
-use bonsai/v2/datums.{VaultDatum}
 use cardano/address.{Script}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{
   DatumHash, InlineDatum, Input, Output, Transaction, placeholder,
 }
 use enoki/dex_owner as validators
+use enoki/v2/datums.{VaultDatum}
 use minswap/types.{OAMSignature, OrderDatum} as minswap
 use tests/enoki/example.{
   dex_owner, params, params_ref, remove_order, return_output, sent, sent_value,

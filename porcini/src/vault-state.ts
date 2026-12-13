@@ -1,7 +1,7 @@
 // Reading the vault from chain: its params, its datum, what Minswap returned, users'
 // orders and the price feeds.
 //
-// The layouts are those of on-chain/lib/bonsai/v2/datums.ak and v1/datums.ak, as
+// The layouts are those of on-chain/lib/enoki/v2/datums.ak and v1/datums.ak, as
 // off-chain/vault/data.ts encodes them: `@list` records are plain lists of their
 // fields, and sums are constructors. Where everything is comes from the vault.json
 // that the vault's CLI writes.

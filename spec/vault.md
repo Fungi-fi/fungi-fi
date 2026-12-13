@@ -1,18 +1,17 @@
-# The vault (Bonsai v2 on Minswap)
+# The vault (Enoki V2 on Minswap)
 
 > Specification of fungi-fi's vault: users deposit Ada for shares, and a manager
 > puts that Ada into Minswap DEX V2 pools. It replaces `txValidator`, the
 > always-succeeding stand-in of [`minswap-script-owner.md`](minswap-script-owner.md),
 > as the owner of Minswap orders. Code: `on-chain/validators/enoki/`,
-> `on-chain/validators/one_shot_token.ak`, `on-chain/lib/bonsai/`,
+> `on-chain/validators/one_shot_token.ak`, `on-chain/lib/enoki/`,
 > `on-chain/lib/minswap/types.ak`. Transactions: `off-chain/vault/`, for the
 > [devnet](#on-the-devnet).
 >
 > **Not audited, and not ready for mainnet.** See [Open points](#open-points).
 
-The validators, in `on-chain/validators/enoki/`, come from v2 of an earlier Aiken port of
-Bonsai, which is no longer in this repo. [Changes](#changes-from-the-original) lists what
-is different here.
+The validators are in `on-chain/validators/enoki/`. [Design decisions](#design-decisions)
+gives the reasons for their less obvious rules.
 
 ## Actors
 
@@ -51,12 +50,12 @@ check that exactly one of each was minted.
 `settle`, `rebalance`, `exit` and `dex_owner` run by withdrawing 0 from their reward
 address, so each has to be registered once. Actions have full control of the vault.
 
-Datums are in `lib/bonsai/v2/datums.ak`, and `PoolConfig` in `lib/bonsai/v1/datums.ak`.
+Datums are in `lib/enoki/v2/datums.ak`, and `PoolConfig` in `lib/enoki/v1/datums.ak`.
 Records are encoded as lists.
 
 ## Minswap orders
 
-The adapter is `lib/bonsai/v1/dex.ak`. It reads Minswap's own datums and **fails for
+The adapter is `lib/enoki/v1/dex.ak`. It reads Minswap's own datums and **fails for
 anything else than these**:
 
 | What the vault does | Minswap step | Rule on the minimum |
@@ -333,21 +332,20 @@ or the order of redeemers: only a real node does.
 - The performance fee is only paid on earnings, when liquidity turns back into Ada, and
   they are measured then. Collecting never depends on a price.
 
-## Changes from the original
+## Design decisions
 
-| Change | Why |
+| Decision | Why |
 |---|---|
-| `dex.ak` reads Minswap V2 (`DexA` → `MinswapV2`) | the original was a placeholder |
 | `StepZapOut` | [see above](#zapping-out-or-removing-and-swapping) |
-| The performance fee is on what is earned at the time of the sale | it was on the value at the latest `settle`, so it could be paid on a gain that was gone |
+| The performance fee is on what is earned at the time of the sale | on the value at the latest `settle`, it could be paid on a gain that is gone |
 | `rebalance` compares the order's `lp_asset` to the pool's | orders for all pools have the same address |
-| Orders can't ask for a datum | `rebalance` ignored it, and the manager could have locked funds forever |
+| Orders can't ask for a datum | `rebalance` would ignore it, and the manager could lock funds forever |
 | The tip for expired orders counts as a fee | a high tip would leave the order pending forever |
-| `dex_owner`: refunds have no datum, and exactly the order's tokens | a datum hash would lock the refund. `rebalance` refuses tokens that it doesn't know, so adding one blocked the vault until the admin intervened. After `escape_timeout`, anyone could have done either |
+| `dex_owner`: refunds have no datum, and exactly the order's tokens | a datum hash would lock the refund. `rebalance` refuses tokens that it doesn't know, so adding one would block the vault until the admin intervenes. After `escape_timeout`, anyone could do either |
 
 ## Open points
 
-- **The oracle is still a placeholder** (`lib/bonsai/v1/oracle.ak`). On the devnet, fungi-fi
+- **The oracle is still a placeholder** (`lib/enoki/v1/oracle.ak`). On the devnet, fungi-fi
   can publish prices in that format. Mainnet needs an actual provider, and a new adapter.
 - **Mainnet batchers** aren't known to fill orders that pay a script without a datum.
   Minswap's contracts allow it. This needs a test on preprod.

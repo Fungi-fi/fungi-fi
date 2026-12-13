@@ -2,12 +2,12 @@ use aiken/builtin
 use aiken/collection/dict
 use aiken/collection/list
 use aiken/crypto.{VerificationKeyHash}
-use bonsai/types.{AssetClass}
 use cardano/address.{
   Address, Credential, Inline, Pointer, Script, VerificationKey,
 }
 use cardano/assets.{Assets, PolicyId}
 use cardano/transaction.{Datum, InlineDatum, Input}
+use enoki/types.{AssetClass}
 
 /// Quantity of an asset class.
 ///

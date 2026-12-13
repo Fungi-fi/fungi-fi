@@ -1,10 +1,10 @@
 use aiken/collection/list
-use bonsai/types.{AssetClass}
-use bonsai/utils.{inline_datum}
-use bonsai/v1/common.{find_thread, find_thread_output, holds} as v1_common
-use bonsai/v1/datums.{PoolConfig, Rational} as v1_datums
-use bonsai/v2/datums.{ParamsDatum}
 use cardano/transaction.{OutputReference, Transaction}
+use enoki/types.{AssetClass}
+use enoki/utils.{inline_datum}
+use enoki/v1/common.{find_thread, find_thread_output, holds} as v1_common
+use enoki/v1/datums.{PoolConfig, Rational} as v1_datums
+use enoki/v2/datums.{ParamsDatum}
 
 /// Bounds the cost of valuing the vault, see the README.
 pub const max_pools = 10

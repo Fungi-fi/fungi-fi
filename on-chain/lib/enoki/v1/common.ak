@@ -1,16 +1,16 @@
-//// Rules that apply across the scripts. See §5.0 of `validatorSpecs.md`.
+//// Rules that apply across the scripts.
 
 use aiken/collection/dict
 use aiken/collection/list
 use aiken/interval.{Finite, Interval}
-use bonsai/types.{AssetClass}
-use bonsai/utils.{inline_datum}
-use bonsai/v1/datums.{
-  POSIXTime, ParamsDatum, PendingDexOrder, PoolConfig, StateDatum, Value,
-}
 use cardano/address.{Credential}
 use cardano/assets.{Assets, Lovelace, PolicyId}
 use cardano/transaction.{Input, Output}
+use enoki/types.{AssetClass}
+use enoki/utils.{inline_datum}
+use enoki/v1/datums.{
+  POSIXTime, ParamsDatum, PendingDexOrder, PoolConfig, StateDatum, Value,
+}
 
 pub fn quantity(value: Assets, asset: AssetClass) -> Int {
   assets.quantity_of(value, asset.1st, asset.2nd)

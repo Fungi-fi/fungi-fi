@@ -1,14 +1,14 @@
 use aiken/collection/list
-use bonsai/types.{AssetClass}
-use bonsai/utils.{inline_datum}
-use bonsai/v1/common.{mints, time_range} as v1_common
-use bonsai/v1/datums.{Shares} as v1_datums
-use bonsai/v2/common.{holder_at, is_registration, params_at}
-use bonsai/v2/datums.{ExitRedeemer, Indices, VaultDatum}
 use cardano/address.{Credential, Script, VerificationKey}
 use cardano/assets.{Assets}
 use cardano/certificate.{Certificate}
 use cardano/transaction.{InlineDatum, Input, Transaction}
+use enoki/types.{AssetClass}
+use enoki/utils.{inline_datum}
+use enoki/v1/common.{mints, time_range} as v1_common
+use enoki/v1/datums.{Shares} as v1_datums
+use enoki/v2/common.{holder_at, is_registration, params_at}
+use enoki/v2/datums.{ExitRedeemer, Indices, VaultDatum}
 
 /// Burns shares for the same part of each asset, when the manager is gone. This needs
 /// neither prices nor anyone's approval, but leaves out what is in flight.

@@ -1,7 +1,7 @@
-use bonsai/v1/datums.{PoolConfig, Rational} as v1_datums
-use bonsai/v2/datums.{ParamsDatum}
 use cardano/transaction.{Output, Transaction, placeholder}
 use enoki/params as validators
+use enoki/v1/datums.{PoolConfig, Rational} as v1_datums
+use enoki/v2/datums.{ParamsDatum}
 use tests/enoki/example.{other_hash, params, params_output}
 use tests/fixtures.{input, misnamed, output, output_with, params_st, ref, value}
 use tests/v1/example.{

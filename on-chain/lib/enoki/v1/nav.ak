@@ -1,13 +1,13 @@
-//// Maths of the vault. See §6 of `validatorSpecs.md`.
+//// Maths of the vault.
 ////
 //// Square roots and divisions are computed off-chain, and checked here with
 //// integer multiplications. For a pool with reserves `ra` (lovelace) and `rb`, and
 //// `l` LP tokens, when the oracle's price is `p`, the fair value of `h` LP tokens
 //// is `2 * sqrt(ra * rb * p) * h / l`.
 
-use bonsai/v1/datums.{Rational, Shares}
-use bonsai/v1/dex.{PoolView}
 use cardano/assets.{Lovelace}
+use enoki/v1/datums.{Rational, Shares}
+use enoki/v1/dex.{PoolView}
 
 /// Whether `value` is the fair value of `lp` tokens, rounded down.
 pub fn is_fair_value(

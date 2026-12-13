@@ -1,13 +1,13 @@
 use aiken/builtin
 use aiken/collection/list
 use aiken/crypto.{ScriptHash}
-use bonsai/types.{AssetClass}
-use bonsai/utils.{inline_datum}
-use bonsai/v2/common.{holder_at}
-use bonsai/v2/datums.{VaultRedeemer}
 use cardano/address.{Script}
 use cardano/assets.{PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
+use enoki/types.{AssetClass}
+use enoki/utils.{inline_datum}
+use enoki/v2/common.{holder_at}
+use enoki/v2/datums.{VaultRedeemer}
 
 /// Holds all the assets of the vault, and what the DEXes return. It's also the policy of
 /// its shares.

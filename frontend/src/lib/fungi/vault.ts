@@ -10,7 +10,7 @@ import type { Connection } from "@/lib/cardano/env";
 // The fungi-fi vault (spec/vault.md), as a user sees it: where it is, what it's worth,
 // and the orders that deposit into it and withdraw from it.
 //
-// Datum layouts are those of on-chain/lib/bonsai/v2/datums.ak, as off-chain/vault/data.ts
+// Datum layouts are those of on-chain/lib/enoki/v2/datums.ak, as off-chain/vault/data.ts
 // encodes them: `@list` records are plain lists of their fields, and sums are
 // constructors. Components share no code (AGENTS.md rule 5), so this is a port, like
 // Porcini's src/vault-state.ts: keep it in step with off-chain/vault/data.ts.

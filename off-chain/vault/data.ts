@@ -1,6 +1,6 @@
-// Plutus data of the vault (spec/vault.md): datums and redeemers of Bonsai v2.
+// Plutus data of the vault (spec/vault.md): datums and redeemers of Enoki V2.
 //
-// Field order follows on-chain/lib/bonsai/v2/datums.ak and v1/datums.ak, which are
+// Field order follows on-chain/lib/enoki/v2/datums.ak and v1/datums.ak, which are
 // the source of truth: `@list` records are plain lists of their fields, sums are
 // constructors, and an asset class is the list [policy id, asset name].
 import { Bytes, Data } from "@evolution-sdk/evolution";
@@ -326,7 +326,7 @@ export const settleRedeemer = (r: { indices: Indices; managerIn: number; valuati
 export const exitRedeemer = (r: { indices: Indices; shares: bigint }) =>
   Data.list([indices(r.indices), Data.int(r.shares)]);
 
-// ---------- oracle (placeholder format: lib/bonsai/v1/oracle.ak) ----------
+// ---------- oracle (placeholder format: lib/enoki/v1/oracle.ak) ----------
 
 /** Lovelace per base unit of the asset, and when it was published (POSIX ms). */
 export type OracleView = { price: Rational; timestamp: bigint };

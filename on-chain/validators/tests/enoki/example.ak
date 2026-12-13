@@ -1,21 +1,20 @@
-//// A worked example, close to §8 of `validatorSpecs.md`, with a valid transaction for
-//// each action. All the tests start from these.
+//// A worked example, with a valid transaction for each action. All the tests start from these.
 ////
 //// The vault has 10,000 Ada, and liquidity worth 60,000 Ada that cost 45,000. The fee
 //// on these earnings is 1,500, so the NAV is 68,500 Ada for 50,000 shares.
 
-use bonsai/types.{AssetClass}
-use bonsai/v1/common.{to_value} as v1_common
-use bonsai/v1/datums.{POSIXTime, PoolConfig, Rational} as v1_datums
-use bonsai/v1/dex.{DexStep, StepRemove, StepSwap, StepZapIn, StepZapOut}
-use bonsai/v2/datums.{
+use cardano/address.{Address, Credential, Script}
+use cardano/assets.{Assets, Lovelace}
+use cardano/transaction.{Input, Output, Transaction, placeholder}
+use enoki/types.{AssetClass}
+use enoki/v1/common.{to_value} as v1_common
+use enoki/v1/datums.{POSIXTime, PoolConfig, Rational} as v1_datums
+use enoki/v1/dex.{DexStep, StepRemove, StepSwap, StepZapIn, StepZapOut}
+use enoki/v2/datums.{
   Action, Deposit, DexOrderOut, ExitRedeemer, Indices, Order, ParamsDatum,
   PendingOrder, RebalanceRedeemer, SettleRedeemer, Valuation, VaultDatum,
   Withdraw,
 }
-use cardano/address.{Address, Credential, Script}
-use cardano/assets.{Assets, Lovelace}
-use cardano/transaction.{Input, Output, Transaction, placeholder}
 use minswap/types.{
   DAOSpecificAmount, EODNoDatum, OAMWithdrawScript, OrderDatum, OrderStep,
   SpecificAmount, SwapExactIn, ZapOut,

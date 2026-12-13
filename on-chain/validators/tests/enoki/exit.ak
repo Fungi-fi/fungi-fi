@@ -1,10 +1,10 @@
 use aiken/interval
-use bonsai/v2/datums.{ExitRedeemer, VaultDatum}
 use cardano/address.{Script}
 use cardano/assets.{Assets}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{Input, Output, Transaction, placeholder}
 use enoki/exit
+use enoki/v2/datums.{ExitRedeemer, VaultDatum}
 use tests/enoki/example.{
   exit_hash, initial, initial_value, return_output, sent, sent_value, share,
   vault, vault_input, vault_output, vault_st, vault_value, zap_in_order,

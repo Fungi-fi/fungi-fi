@@ -15,8 +15,8 @@
 //// paying it doesn't either: the earnings stay in the cost, which is lower by all that
 //// was received, for a later sale.
 
-use bonsai/v1/datums.{Rational}
 use cardano/assets.{Lovelace}
+use enoki/v1/datums.{Rational}
 
 /// Fee on the earnings that weren't realised yet, rounded up.
 pub fn unrealised(

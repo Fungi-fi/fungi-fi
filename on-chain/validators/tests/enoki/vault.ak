@@ -1,7 +1,7 @@
-use bonsai/v2/datums.{ParamsDatum}
 use cardano/address.{Credential, Script, VerificationKey}
 use cardano/script_context.{ScriptContext, Spending}
 use cardano/transaction.{Transaction}
+use enoki/v2/datums.{ParamsDatum}
 use enoki/vault
 use tests/enoki/example.{
   other_hash, params, params_ref, settle_hash, vault_hash,

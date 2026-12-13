@@ -1,16 +1,16 @@
 //// Rules that apply across the scripts.
 
 use aiken/collection/list
-use bonsai/types.{AssetClass}
-use bonsai/utils.{inline_datum}
-use bonsai/v1/common.{pool_at, quantity}
-use bonsai/v1/datums.{POSIXTime, PoolConfig, Rational} as v1_datums
-use bonsai/v1/dex.{PoolView}
-use bonsai/v1/nav
-use bonsai/v1/oracle
-use bonsai/v2/datums.{ParamsDatum}
 use cardano/certificate.{Certificate, RegisterCredential}
 use cardano/transaction.{Input, Output}
+use enoki/types.{AssetClass}
+use enoki/utils.{inline_datum}
+use enoki/v1/common.{pool_at, quantity}
+use enoki/v1/datums.{POSIXTime, PoolConfig, Rational} as v1_datums
+use enoki/v1/dex.{PoolView}
+use enoki/v1/nav
+use enoki/v1/oracle
+use enoki/v2/datums.{ParamsDatum}
 
 pub type Params =
   ParamsDatum<List<Data>>

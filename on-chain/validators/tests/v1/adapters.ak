@@ -1,15 +1,15 @@
-//// What the adapters of `bonsai/v1/dex` and `bonsai/v1/oracle` must reject.
+//// What the adapters of `enoki/v1/dex` and `enoki/v1/oracle` must reject.
 
 use aiken/builtin
 use aiken/cbor
-use bonsai/types.{AssetClass}
-use bonsai/v1/datums.{MinswapV2, PoolConfig, Rational}
-use bonsai/v1/dex.{
-  DexOrderView, PoolView, StepRemove, StepSwap, StepZapIn, StepZapOut,
-}
-use bonsai/v1/oracle
 use cardano/address.{Script, VerificationKey}
 use cardano/transaction.{Output}
+use enoki/types.{AssetClass}
+use enoki/v1/datums.{MinswapV2, PoolConfig, Rational}
+use enoki/v1/dex.{
+  DexOrderView, PoolView, StepRemove, StepSwap, StepZapIn, StepZapOut,
+}
+use enoki/v1/oracle
 use minswap/types.{
   Asset, DAOSpecificAmount, Deposit, OAMSignature, OrderDatum, OrderStep,
   PoolDatum, SpecificAmount, SwapExactIn, ZapOut,

@@ -2,7 +2,7 @@
 // (spec/vault.md; spec/porcini.md, "The vault"). Pure, bigint only.
 //
 // Ported, not imported (AGENTS.md rule 5), from off-chain/vault/math.ts and plan.ts,
-// which follow on-chain/lib/bonsai/v1/nav.ak and v2/fees.ak. vault.test.ts has
+// which follow on-chain/lib/enoki/v1/nav.ak and v2/fees.ak. vault.test.ts has
 // vectors made with the off-chain code: keep them in step.
 import { calculateSqrt, ceilDiv, floorDiv } from "./math.js";
 import type { Pool, Value } from "./quote.js";

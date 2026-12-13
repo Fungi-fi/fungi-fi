@@ -1,9 +1,9 @@
 //// Shared values and builders.
 
-use bonsai/types.{AssetClass}
 use cardano/address.{Address}
 use cardano/assets.{Assets, Lovelace, PolicyId}
 use cardano/transaction.{InlineDatum, Input, NoDatum, Output, OutputReference}
+use enoki/types.{AssetClass}
 
 pub const params_st: AssetClass =
   (#"01010101010101010101010101010101010101010101010101010101", "")

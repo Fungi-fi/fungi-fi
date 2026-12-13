@@ -1,11 +1,11 @@
 //// The transactions of the worked example are accepted by every script that they run.
 
-use bonsai/v2/datums.{Fill}
 use cardano/address.{Script}
 use enoki/exit
 use enoki/order
 use enoki/rebalance
 use enoki/settle
+use enoki/v2/datums.{Fill}
 use enoki/vault
 use tests/enoki/example.{
   exit_hash, rebalance_hash, settle_hash, vault_hash, vault_st,

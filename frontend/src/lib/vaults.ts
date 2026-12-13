@@ -19,8 +19,8 @@ export const VAULTS: readonly Vault[] = [
   {
     id: "fungi-fi",
     name: "FungiFi Vault",
-    species: "Minswap liquidity · Bonsai v2",
+    species: "Liquidity Vault · Enoki V2",
     blurb:
-      "Your Ada joins a shared vault whose manager earns Minswap LP fees with it. Deposits and withdrawals are orders: the manager fills them at the vault's value at its next settle.",
+      "Deposit ADA into the vault and the Yield Manager tracks the best liquidity options to maximise your earnings. Deposits and withdrawals are orders: the manager fills them at the vault's value at its next settle.",
   },
 ];

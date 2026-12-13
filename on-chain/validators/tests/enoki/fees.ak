@@ -1,7 +1,7 @@
 use aiken/builtin
 use aiken/math
-use bonsai/v1/datums.{Rational}
-use bonsai/v2/fees.{realise, unrealised}
+use enoki/v1/datums.{Rational}
+use enoki/v2/fees.{realise, unrealised}
 
 const ten_percent = Rational(1, 10)
 

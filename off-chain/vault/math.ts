@@ -1,4 +1,4 @@
-// The vault's maths, as its scripts compute or check it: on-chain/lib/bonsai/v1/nav.ak
+// The vault's maths, as its scripts compute or check it: on-chain/lib/enoki/v1/nav.ak
 // and v2/fees.ak. The scripts only check roots and divisions; here they are found.
 import { floorDiv } from "../minswap/liquidity.js";
 import type { Rational } from "./data.js";

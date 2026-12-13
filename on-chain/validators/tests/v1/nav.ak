@@ -1,8 +1,8 @@
-//// Maths of §6, with the numbers of the worked example and at the boundaries.
+//// Maths of the vault, with the numbers of the worked example and at the boundaries.
 
-use bonsai/v1/datums.{Rational}
-use bonsai/v1/dex.{PoolView}
-use bonsai/v1/nav
+use enoki/v1/datums.{Rational}
+use enoki/v1/dex.{PoolView}
+use enoki/v1/nav
 
 const pool: PoolView =
   PoolView {

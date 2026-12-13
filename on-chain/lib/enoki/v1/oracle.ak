@@ -4,11 +4,11 @@
 //// > **This is a placeholder format, not an actual oracle.** Before deploying,
 //// > replace `OracleView` with the actual datum of the chosen provider.
 
-use bonsai/types.{AssetClass}
-use bonsai/utils.{inline_datum}
-use bonsai/v1/common.{quantity}
-use bonsai/v1/datums.{POSIXTime, Rational}
 use cardano/transaction.{Output}
+use enoki/types.{AssetClass}
+use enoki/utils.{inline_datum}
+use enoki/v1/common.{quantity}
+use enoki/v1/datums.{POSIXTime, Rational}
 
 @list
 pub type OracleView {

@@ -29,13 +29,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -54,13 +54,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -79,13 +79,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -101,13 +101,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -119,20 +119,20 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/bonsai~1v2~1datums~1ExitRedeemer"
+          "$ref": "#/definitions/enoki~1v2~1datums~1ExitRedeemer"
         }
       },
       "parameters": [
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -151,13 +151,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -173,13 +173,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -197,7 +197,7 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/bonsai~1v2~1datums~1OrderRedeemer"
+          "$ref": "#/definitions/enoki~1v2~1datums~1OrderRedeemer"
         }
       },
       "parameters": [
@@ -245,7 +245,7 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -261,7 +261,7 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -273,20 +273,20 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/bonsai~1v2~1datums~1RebalanceRedeemer"
+          "$ref": "#/definitions/enoki~1v2~1datums~1RebalanceRedeemer"
         }
       },
       "parameters": [
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -305,13 +305,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -327,13 +327,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -345,20 +345,20 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/bonsai~1v2~1datums~1SettleRedeemer"
+          "$ref": "#/definitions/enoki~1v2~1datums~1SettleRedeemer"
         }
       },
       "parameters": [
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -377,13 +377,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -399,13 +399,13 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         },
         {
           "title": "vault_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -423,14 +423,14 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/bonsai~1v2~1datums~1VaultRedeemer"
+          "$ref": "#/definitions/enoki~1v2~1datums~1VaultRedeemer"
         }
       },
       "parameters": [
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -442,14 +442,14 @@
       "redeemer": {
         "title": "redeemer",
         "schema": {
-          "$ref": "#/definitions/bonsai~1v2~1datums~1VaultRedeemer"
+          "$ref": "#/definitions/enoki~1v2~1datums~1VaultRedeemer"
         }
       },
       "parameters": [
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -465,7 +465,7 @@
         {
           "title": "params_st",
           "schema": {
-            "$ref": "#/definitions/bonsai~1types~1AssetClass"
+            "$ref": "#/definitions/enoki~1types~1AssetClass"
           }
         }
       ],
@@ -686,16 +686,16 @@
         "$ref": "#/definitions/Int"
       }
     },
-    "List<bonsai/v2/datums/DexOrderOut>": {
+    "List<enoki/v2/datums/DexOrderOut>": {
       "dataType": "list",
       "items": {
-        "$ref": "#/definitions/bonsai~1v2~1datums~1DexOrderOut"
+        "$ref": "#/definitions/enoki~1v2~1datums~1DexOrderOut"
       }
     },
-    "List<bonsai/v2/datums/Valuation>": {
+    "List<enoki/v2/datums/Valuation>": {
       "dataType": "list",
       "items": {
-        "$ref": "#/definitions/bonsai~1v2~1datums~1Valuation"
+        "$ref": "#/definitions/enoki~1v2~1datums~1Valuation"
       }
     },
     "Option<Int>": {
@@ -721,7 +721,7 @@
         }
       ]
     },
-    "Option<List<bonsai/v2/datums/Valuation>>": {
+    "Option<List<enoki/v2/datums/Valuation>>": {
       "title": "Option",
       "anyOf": [
         {
@@ -731,7 +731,7 @@
           "index": 0,
           "fields": [
             {
-              "$ref": "#/definitions/List<bonsai~1v2~1datums~1Valuation>"
+              "$ref": "#/definitions/List<enoki~1v2~1datums~1Valuation>"
             }
           ]
         },
@@ -747,171 +747,6 @@
     "aiken/crypto/ScriptHash": {
       "title": "ScriptHash",
       "dataType": "bytes"
-    },
-    "bonsai/types/AssetClass": {
-      "title": "AssetClass",
-      "dataType": "list",
-      "items": [
-        {
-          "$ref": "#/definitions/cardano~1assets~1PolicyId"
-        },
-        {
-          "$ref": "#/definitions/cardano~1assets~1AssetName"
-        }
-      ]
-    },
-    "bonsai/v1/datums/Shares": {
-      "title": "Shares",
-      "dataType": "integer"
-    },
-    "bonsai/v2/datums/DexOrderOut": {
-      "title": "DexOrderOut",
-      "description": "In ascending order of `pool_idx`: there can only be one for each pool.",
-      "dataType": "list",
-      "items": [
-        {
-          "title": "pool_idx",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "pool_ref",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "oracle_ref",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "position",
-          "$ref": "#/definitions/cardano~1assets~1Lovelace"
-        }
-      ]
-    },
-    "bonsai/v2/datums/ExitRedeemer": {
-      "title": "ExitRedeemer",
-      "dataType": "list",
-      "items": [
-        {
-          "title": "indices",
-          "$ref": "#/definitions/bonsai~1v2~1datums~1Indices"
-        },
-        {
-          "title": "shares",
-          "$ref": "#/definitions/bonsai~1v1~1datums~1Shares"
-        }
-      ]
-    },
-    "bonsai/v2/datums/Indices": {
-      "title": "Indices",
-      "description": "Where to find what every action needs",
-      "dataType": "list",
-      "items": [
-        {
-          "title": "params_ref",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "vault_in",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "vault_out",
-          "$ref": "#/definitions/Int"
-        }
-      ]
-    },
-    "bonsai/v2/datums/OrderRedeemer": {
-      "title": "OrderRedeemer",
-      "anyOf": [
-        {
-          "title": "Fill",
-          "dataType": "constructor",
-          "index": 0,
-          "fields": []
-        },
-        {
-          "title": "Cancel",
-          "dataType": "constructor",
-          "index": 1,
-          "fields": []
-        }
-      ]
-    },
-    "bonsai/v2/datums/RebalanceRedeemer": {
-      "title": "RebalanceRedeemer",
-      "description": "Takes in all the inputs from the vault's address, and sends orders to DEXes: they\n are the first outputs.",
-      "dataType": "list",
-      "items": [
-        {
-          "title": "indices",
-          "$ref": "#/definitions/bonsai~1v2~1datums~1Indices"
-        },
-        {
-          "title": "manager_in",
-          "$ref": "#/definitions/Option<Int>"
-        },
-        {
-          "title": "treasury_out",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "returns",
-          "$ref": "#/definitions/List<Int>"
-        },
-        {
-          "title": "orders",
-          "$ref": "#/definitions/List<bonsai~1v2~1datums~1DexOrderOut>"
-        },
-        {
-          "title": "valuations",
-          "$ref": "#/definitions/Option<List<bonsai~1v2~1datums~1Valuation>>"
-        }
-      ]
-    },
-    "bonsai/v2/datums/SettleRedeemer": {
-      "title": "SettleRedeemer",
-      "description": "Fills all the inputs from scripts, except for the vault and the manager's. The\n output at the same position among the outputs pays for each of them: the first\n order by the first output, and so on.",
-      "dataType": "list",
-      "items": [
-        {
-          "title": "indices",
-          "$ref": "#/definitions/bonsai~1v2~1datums~1Indices"
-        },
-        {
-          "title": "manager_in",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "valuations",
-          "$ref": "#/definitions/List<bonsai~1v2~1datums~1Valuation>"
-        }
-      ]
-    },
-    "bonsai/v2/datums/Valuation": {
-      "title": "Valuation",
-      "dataType": "list",
-      "items": [
-        {
-          "title": "pool_idx",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "pool_ref",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "oracle_ref",
-          "$ref": "#/definitions/Int"
-        },
-        {
-          "title": "value",
-          "$ref": "#/definitions/cardano~1assets~1Lovelace"
-        }
-      ]
-    },
-    "bonsai/v2/datums/VaultRedeemer": {
-      "title": "VaultRedeemer",
-      "dataType": "integer"
     },
     "cardano/assets/AssetName": {
       "title": "AssetName",
@@ -945,6 +780,171 @@
           ]
         }
       ]
+    },
+    "enoki/types/AssetClass": {
+      "title": "AssetClass",
+      "dataType": "list",
+      "items": [
+        {
+          "$ref": "#/definitions/cardano~1assets~1PolicyId"
+        },
+        {
+          "$ref": "#/definitions/cardano~1assets~1AssetName"
+        }
+      ]
+    },
+    "enoki/v1/datums/Shares": {
+      "title": "Shares",
+      "dataType": "integer"
+    },
+    "enoki/v2/datums/DexOrderOut": {
+      "title": "DexOrderOut",
+      "description": "In ascending order of `pool_idx`: there can only be one for each pool.",
+      "dataType": "list",
+      "items": [
+        {
+          "title": "pool_idx",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "pool_ref",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "oracle_ref",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "position",
+          "$ref": "#/definitions/cardano~1assets~1Lovelace"
+        }
+      ]
+    },
+    "enoki/v2/datums/ExitRedeemer": {
+      "title": "ExitRedeemer",
+      "dataType": "list",
+      "items": [
+        {
+          "title": "indices",
+          "$ref": "#/definitions/enoki~1v2~1datums~1Indices"
+        },
+        {
+          "title": "shares",
+          "$ref": "#/definitions/enoki~1v1~1datums~1Shares"
+        }
+      ]
+    },
+    "enoki/v2/datums/Indices": {
+      "title": "Indices",
+      "description": "Where to find what every action needs",
+      "dataType": "list",
+      "items": [
+        {
+          "title": "params_ref",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "vault_in",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "vault_out",
+          "$ref": "#/definitions/Int"
+        }
+      ]
+    },
+    "enoki/v2/datums/OrderRedeemer": {
+      "title": "OrderRedeemer",
+      "anyOf": [
+        {
+          "title": "Fill",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": []
+        },
+        {
+          "title": "Cancel",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        }
+      ]
+    },
+    "enoki/v2/datums/RebalanceRedeemer": {
+      "title": "RebalanceRedeemer",
+      "description": "Takes in all the inputs from the vault's address, and sends orders to DEXes: they\n are the first outputs.",
+      "dataType": "list",
+      "items": [
+        {
+          "title": "indices",
+          "$ref": "#/definitions/enoki~1v2~1datums~1Indices"
+        },
+        {
+          "title": "manager_in",
+          "$ref": "#/definitions/Option<Int>"
+        },
+        {
+          "title": "treasury_out",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "returns",
+          "$ref": "#/definitions/List<Int>"
+        },
+        {
+          "title": "orders",
+          "$ref": "#/definitions/List<enoki~1v2~1datums~1DexOrderOut>"
+        },
+        {
+          "title": "valuations",
+          "$ref": "#/definitions/Option<List<enoki~1v2~1datums~1Valuation>>"
+        }
+      ]
+    },
+    "enoki/v2/datums/SettleRedeemer": {
+      "title": "SettleRedeemer",
+      "description": "Fills all the inputs from scripts, except for the vault and the manager's. The\n output at the same position among the outputs pays for each of them: the first\n order by the first output, and so on.",
+      "dataType": "list",
+      "items": [
+        {
+          "title": "indices",
+          "$ref": "#/definitions/enoki~1v2~1datums~1Indices"
+        },
+        {
+          "title": "manager_in",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "valuations",
+          "$ref": "#/definitions/List<enoki~1v2~1datums~1Valuation>"
+        }
+      ]
+    },
+    "enoki/v2/datums/Valuation": {
+      "title": "Valuation",
+      "dataType": "list",
+      "items": [
+        {
+          "title": "pool_idx",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "pool_ref",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "oracle_ref",
+          "$ref": "#/definitions/Int"
+        },
+        {
+          "title": "value",
+          "$ref": "#/definitions/cardano~1assets~1Lovelace"
+        }
+      ]
+    },
+    "enoki/v2/datums/VaultRedeemer": {
+      "title": "VaultRedeemer",
+      "dataType": "integer"
     },
     "giftcard/Action": {
       "title": "Action",

@@ -1,13 +1,13 @@
-//// Datums and redeemers of Bonsai v2. See the README.
+//// Datums and redeemers of Enoki V2. See `spec/vault.md`.
 ////
-//// Pools, prices and DEX orders are the same as in v1: see `bonsai/v1/datums`,
+//// Pools, prices and DEX orders are the same as in v1: see `enoki/v1/datums`,
 //// also for its warning about lists of `@list` records.
 
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
-use bonsai/types.{AssetClass}
-use bonsai/v1/datums.{POSIXTime, Rational, Shares, Value}
 use cardano/address.{Address, Credential}
 use cardano/assets.{Lovelace}
+use enoki/types.{AssetClass}
+use enoki/v1/datums.{POSIXTime, Rational, Shares, Value}
 
 // ## Params
 
@@ -57,7 +57,7 @@ pub type VaultDatum {
   /// since then. Only for information: no script relies on it.
   invested: Lovelace,
   /// What was paid for it. It's more than its value after a loss, and can be negative
-  /// after a sale that didn't pay the fee. See `bonsai/v2/fees`.
+  /// after a sale that didn't pay the fee. See `enoki/v2/fees`.
   cost: Lovelace,
   /// The DEX orders in flight
   pending: List<PendingOrder>,
