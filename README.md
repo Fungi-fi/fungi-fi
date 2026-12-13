@@ -229,11 +229,17 @@ For a devnet with everything on it, see [Run everything on a local devnet](#run-
 
 ## Porcini: Minswap pool indexer
 
-The `porcini/` directory polls the devnet's Minswap V2 liquidity pools (default every 5 minutes, set with `POLL_INTERVAL`), stores the snapshots in SQLite and serves them over HTTP (`/pools`, `/pools/:id/history`, `/health`, …). Start it after the devnet, in a second terminal. It waits for the devnet to come up:
+The `porcini/` directory polls Minswap V2's liquidity pools on the devnet or preprod (default every 5 minutes, set with `POLL_INTERVAL`), stores the snapshots in SQLite and serves them over HTTP (`/pools`, `/pools/:id/history`, `/health`, …). Start it after the devnet, in a second terminal. It waits for the devnet to come up:
 
 ```bash
 just -f devnet/Justfile dev        # terminal 1
 just -f porcini/Justfile dev       # terminal 2
+```
+
+On preprod it's one command, with a Blockfrost or Demeter key in `porcini/.env` ([details](porcini/README.md#on-preprod)):
+
+```bash
+just -f porcini/Justfile preprod
 ```
 
 `just test` runs its unit tests, and `just test-integration` runs its devnet test. See [`porcini/README.md`](porcini/README.md).
