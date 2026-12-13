@@ -1,0 +1,115 @@
+// cli.ts on the emulator: each command runs as the program does, and only what connects
+// it to the devnet is replaced. Its state goes to a temporary folder.
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, it, vi } from "vitest";
+
+import { makeMinswap, TOKEN_A, worldParts, type TestPool } from "./fixture.js";
+
+const parts = worldParts();
+const dir = mkdtempSync(join(tmpdir(), "vault-cli-"));
+// Test tokens have the empty token name on the devnet.
+const pools: TestPool[] = [
+  { token: TOKEN_A, ada: 52_806_108_413n, amount: 170_499_338_552n, fee: 30n, feeSharing: 1666n },
+  { token: { policyId: "b2".repeat(28), tokenName: "" }, ada: 19_469_221_351n, amount: 7_338_968n, fee: 100n, feeSharing: 3666n },
+];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.resetModules();
+  for (const m of ["../minswap/cli-common.js", "../minswap/network.js", "../minswap/test-tokens.js"]) vi.doUnmock(m);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+it.skipIf(!parts)("runs its commands one after the other", async () => {
+  const m = await makeMinswap(parts!, pools);
+  vi.doMock("../minswap/cli-common.js", async (original) => ({
+    ...(await original<object>()),
+    setupMinswap: async () => ({
+      env: { provider: { kind: "yaci", baseUrl: "" } },
+      network: "devnet",
+      loaded: {},
+      d: m.d,
+      networkId: 0,
+      horizonMs: 300_000n,
+      read: m.chain.read,
+      walletFor: m.walletOf,
+    }),
+  }));
+  vi.doMock("../minswap/network.js", async (original) => ({
+    ...(await original<object>()),
+    DEVNET_DIR: `${dir}/`,
+    fetchReferenceScripts: async () => m.minswapRefs,
+  }));
+  vi.doMock("../minswap/test-tokens.js", async (original) => ({
+    ...(await original<object>()),
+    loadLedger: () => ({ tokens: Object.fromEntries(pools.map((p, i) => [String(i), { policyId: p.token.policyId }])) }),
+  }));
+  vi.spyOn(Date, "now").mockImplementation(() => Number(m.chain.now));
+
+  /** What a command prints, and how it ends: 0, or the code that it exits with. */
+  const cli = async (...args: string[]) => {
+    const out: string[] = [];
+    const print = (...x: unknown[]) => void out.push(x.join(" "));
+    for (const f of ["log", "warn", "error"] as const) vi.spyOn(console, f).mockImplementation(print);
+    vi.spyOn(process.stdout, "write").mockImplementation((x) => (print(String(x)), true));
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw Object.assign(new Error("exit"), { exit: code ?? 0 });
+    });
+    const argv = process.argv;
+    process.argv = ["node", "cli.ts", ...args];
+    let code = 0;
+    try {
+      vi.resetModules();
+      await import("./cli.js");
+    } catch (e) {
+      if (!(e instanceof Error) || !("exit" in e)) throw e;
+      code = e.exit as number;
+    } finally {
+      process.argv = argv;
+    }
+    return { code, out: out.join("\n") };
+  };
+  const ok = async (...args: string[]) => {
+    const r = await cli(...args);
+    expect(r.out).not.toMatch(/doesn't show/);
+    expect(r, `${args.join(" ")}: ${r.out}`).toMatchObject({ code: 0 });
+    return r.out;
+  };
+  const saved = () => JSON.parse(readFileSync(join(dir, "vault.json"), "utf8")) as { txs: unknown[]; registered?: string };
+
+  expect((await cli("status")).out).toMatch(/no vault on this devnet yet/);
+  const made = await ok("setup", "--escape-minutes", "2");
+  expect(made).toMatch(/pool 0 +ADA\/TKN0/);
+  expect(made).toMatch(/pool 1 +ADA\/TKN1/);
+  expect(saved().registered).toBeDefined();
+  // Again: it has nothing to do, and says so.
+  const before = saved().txs.length;
+  expect(await ok("setup")).toMatch(/on this chain already/);
+  expect(saved().txs).toHaveLength(before);
+
+  await ok("flow");
+  await ok("deposit", "100.5");
+  await ok("cancel-order");
+  expect((await cli("send", "zap-in", "TKN0", "50", "--dry-run")).out).toMatch(/dry run: not submitted/);
+  expect(await ok("status")).toMatch(/on Minswap +0 order/);
+  await ok("send", "zap-in", "TKN0", "50", "zap-in", "TKN1", "20.5", "--slippage", "0.5");
+  expect(await ok("status")).toMatch(/in flight 1/);
+  expect((await cli("collect")).out).toMatch(/not all of them are back/);
+  expect(await ok("batch")).toMatch(/2 batch/);
+  expect(await ok("collect")).toMatch(/collected 2/);
+  await ok("send", "remove", "TKN0", "all");
+  await ok("cancel");
+  await ok("collect");
+  await ok("prices", "--times", "1.005");
+  await ok("settle");
+  await ok("params", "--paused", "true");
+  expect(await ok("status")).toMatch(/paused/);
+
+  expect((await cli("exit", "all")).out).toMatch(/the manager is active/);
+  m.chain.advance(150_000n);
+  await ok("exit", "all");
+  expect((await cli("send", "zap-in", "TKN7", "50")).code).toBe(1);
+}, 180_000);

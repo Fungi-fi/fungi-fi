@@ -1,0 +1,449 @@
+// The vault on the devnet, trading on its Minswap (spec/vault.md).
+//
+//   npx tsx vault/cli.ts <command> …   (from off-chain/; or `just vault …`)
+//
+// Setup, once for each chain (and it goes on where it stopped):
+//   setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes 15] [--new]
+//
+// Everything at once, with a check after each step:
+//   flow [--pool TKN0] [--deposit 500] [--ada 200] [--account 5]
+//
+// The manager (account 4):
+//   status
+//   prices [--times 1.05]                 publish the pools' spot prices as the oracle's
+//   send <action> <TKNi> <amount> …       zap-in | zap-out | remove | swap; several at once
+//        [--slippage 1] [--killable]
+//   collect [--donations]                 take in what Minswap returned
+//   cancel                                cancel the vault's orders on Minswap
+//   settle                                value the vault, and fill users' orders
+//   params [--paused true|false] [--escape-minutes N]
+//
+// Minswap's batcher (account 1):
+//   batch                                 fill the vault's orders
+//
+// A user (--account N, 5 by default):
+//   deposit <ada>    withdraw <shares|all>    cancel-order    exit <shares|all>
+//   `collect --as N` and `cancel --as N` do it as anyone, once the manager is gone
+//
+// Amounts: Ada in Ada ("12.5"), everything else in the smallest unit; `all` is all that
+// the vault (or the user) has. --dry-run builds and evaluates the first transaction, and
+// doesn't submit it.
+//
+// Devnet only: its oracle is a wallet, and the contracts aren't audited.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+import { Address, Assets, Transaction, TransactionHash, type Client } from "@evolution-sdk/evolution";
+
+import { argParser, setupMinswap } from "../minswap/cli-common.js";
+import type { Asset } from "../minswap/data.js";
+import type { Value } from "../minswap/liquidity.js";
+import { DEVNET_DIR, fetchReferenceScripts } from "../minswap/network.js";
+import { ADA, lpAssetName, unitOf } from "../minswap/pool.js";
+import { protocolAccount } from "../minswap/script-owner.js";
+import { loadLedger, loadProjectBlueprint, loadTokenConfig, PROJECT_BLUEPRINT } from "../minswap/test-tokens.js";
+import { findPool, signAndSubmitTx } from "../minswap/txs.js";
+import { topupOnDevnet } from "../src/node.js";
+import { defaultParams } from "./config.js";
+import type { ParamsDatum, Rational } from "./data.js";
+import { runFlow } from "./flow.js";
+import type { DexAction } from "./plan.js";
+import { deriveVault } from "./scripts.js";
+import { createVault, openVault, publishVaultRefs, receiptOf, registerVault, type SessionConfig, type Submit } from "./session.js";
+import { refOf } from "./txs.js";
+
+type Wallet = Client.SigningClient;
+
+const STATE = `${DEVNET_DIR}vault.json`;
+/** What deploy.ts and this keep about the vault of this chain. */
+type State = {
+  /** The UTxO that the one-shot policy, so every script, comes from. */
+  seed: string;
+  /** Hash of the vault's script, to notice that the contracts were rebuilt. */
+  vault: string;
+  pools: string[];
+  registered?: string;
+  txs: { label: string; txHash: string; at: string }[];
+};
+
+const BATCHER_ACCOUNT = 1;
+const USER_ACCOUNT = 5;
+const COMMANDS = [
+  "setup", "flow", "status", "prices", "send", "collect", "cancel", "settle", "params", "batch",
+  "deposit", "withdraw", "cancel-order", "exit",
+] as const;
+
+function usage(msg?: string): never {
+  if (msg) console.error(`${msg}\n`);
+  console.error(`usage: npx tsx vault/cli.ts <${COMMANDS.join("|")}> …\nThe arguments are at the top of vault/cli.ts, and in spec/vault.md.`);
+  process.exit(1);
+}
+
+const argv = process.argv.slice(2);
+const { flag, has } = argParser(argv);
+const dryRun = has("dry-run");
+const opts = {
+  pools: flag("pools"),
+  pool: flag("pool"),
+  ada: flag("ada"),
+  deposit: flag("deposit"),
+  escape: flag("escape-minutes"),
+  fresh: has("new"),
+  account: flag("account"),
+  as: flag("as"),
+  times: flag("times"),
+  slippage: flag("slippage"),
+  killable: has("killable"),
+  donations: has("donations"),
+  paused: flag("paused"),
+};
+const [command, ...rest] = argv;
+if (!(COMMANDS as readonly string[]).includes(command ?? "")) usage(command && `unknown command "${command}"`);
+const unknown = rest.find((a) => a.startsWith("--"));
+if (unknown) usage(`unknown option ${unknown}`);
+if (command !== "send" && rest.length > (["deposit", "withdraw", "exit"].includes(command!) ? 1 : 0)) usage(`too many arguments: ${rest.join(" ")}`);
+
+/** A decimal number as a fraction, without going through a float. */
+function decimal(s: string, what: string): Rational {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(s);
+  if (!m) usage(`bad ${what} "${s}"`);
+  const digits = m![2] ?? "";
+  return { num: BigInt(m![1]! + digits), den: 10n ** BigInt(digits.length) };
+}
+function scaled(s: string | undefined, by: bigint, what: string): bigint {
+  if (s === undefined) usage(`${what} is missing`);
+  const { num, den } = decimal(s!, what);
+  if ((num * by) % den !== 0n) usage(`${what} "${s}" has too many decimals`);
+  return (num * by) / den;
+}
+const adaArg = (s: string | undefined, what: string) => scaled(s, 1_000_000n, what);
+const accountArg = (s: string | undefined, otherwise: number) => {
+  if (s === undefined) return otherwise;
+  if (!/^\d+$/.test(s)) usage(`bad account "${s}"`);
+  return Number(s);
+};
+
+const ada = (n: bigint) => `${n < 0n ? "-" : ""}${(n < 0n ? -n : n) / 1_000_000n}.${String((n < 0n ? -n : n) % 1_000_000n).padStart(6, "0")} ADA`;
+const line = (name: string, value: unknown) => console.log(`${name.padEnd(14)}${value}`);
+
+// ---------- the chain ----------
+
+const { env, network, loaded, d, networkId, horizonMs, read, walletFor } = await setupMinswap(usage);
+if (network !== "devnet") usage(`the vault's commands are for the devnet only (this is ${network})`);
+const project = loadProjectBlueprint();
+if (!project) usage(`${PROJECT_BLUEPRINT} is missing: build the on-chain component first (just build)`);
+
+const manager = walletFor(protocolAccount());
+const loadState = (): State | undefined => (existsSync(STATE) ? (JSON.parse(readFileSync(STATE, "utf8")) as State) : undefined);
+const saveState = (s: State) => {
+  mkdirSync(DEVNET_DIR, { recursive: true });
+  writeFileSync(STATE, `${JSON.stringify(s, null, 2)}\n`);
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Wait until the indexer shows a transaction: what it spent is gone, and some of what it
+ * made is there (not all: someone may have spent an output already).
+ */
+async function awaitIndexer(tx: Transaction.Transaction, txHash: string, wallet: Wallet) {
+  const places = new Map([[Address.toBech32(await wallet.address()), await wallet.address()]]);
+  for (const o of tx.body.outputs) places.set(Address.toBech32(o.address as Address.Address), o.address as Address.Address);
+  const spent = new Set(tx.body.inputs.map(refOf));
+  for (let i = 0; i < 60; i++) {
+    const utxos = (await Promise.all([...places.values()].map((a) => read.getUtxos(a)))).flat();
+    if (!utxos.some((u) => spent.has(refOf(u))) && utxos.some((u) => TransactionHash.toHex(u.transactionId) === txHash)) return;
+    await sleep(500);
+  }
+  console.warn("the indexer doesn't show this transaction after 30 s: going on");
+}
+
+const submit: Submit = async (label, wallet, tx) => {
+  if (dryRun) {
+    const r = receiptOf(label, "", Transaction.toCBORBytes(tx).length, tx);
+    console.log(`${label}: fee ${ada(r.fee)}, ${r.size} bytes unsigned, ${r.mem} mem, ${r.steps} steps`);
+    console.log("dry run: not submitted");
+    process.exit(0);
+  }
+  const hash = await signAndSubmitTx(wallet, tx);
+  const txHash = TransactionHash.toHex(hash);
+  process.stdout.write(`${label}: ${txHash} … `);
+  await read.awaitTx(hash, 1_000, 120_000);
+  await awaitIndexer(tx, txHash, wallet);
+  const r = receiptOf(label, txHash, Transaction.toCBORBytes(tx).length, tx);
+  console.log(`confirmed (fee ${ada(r.fee)}${r.mem > 0n ? `, ${r.mem} mem, ${r.steps} steps` : ""})`);
+  const state = loadState();
+  if (state) saveState({ ...state, txs: [...state.txs, { label, txHash, at: new Date().toISOString() }] });
+  return r;
+};
+
+// ---------- pools by name ----------
+
+const ledger = loadLedger();
+function tokenOf(label: string): Asset {
+  const spec = loadTokenConfig().tokens.find((t) => t.label === label);
+  const policyId = spec && ledger?.tokens[String(spec.index)]?.policyId;
+  if (!policyId) usage(`${label} isn't a test token of this devnet (just minswap-tokens list)`);
+  return { policyId: policyId!, tokenName: "" };
+}
+const labelOf = (a: Asset) =>
+  loadTokenConfig().tokens.find((t) => ledger?.tokens[String(t.index)]?.policyId === a.policyId)?.label ?? unitOf(a);
+
+// ---------- setup ----------
+
+const config = async (seed: string): Promise<SessionConfig> => ({
+  read,
+  manager,
+  scripts: deriveVault(project!, seed, networkId),
+  d,
+  minswapRefs: await fetchReferenceScripts(read, loaded, ["pool", "order", "poolBatching"]),
+  submit,
+  clock: () => BigInt(Date.now()),
+  horizonMs,
+});
+
+const isLive = async (c: SessionConfig) =>
+  (await read.getUtxos(c.scripts.addresses.params)).some((u) => Assets.getByUnit(u.assets, unitOf(c.scripts.tokens.params)) > 0n);
+
+async function topUp(wallet: Wallet, needed: bigint) {
+  const has = (await wallet.getWalletUtxos()).reduce((s, u) => s + Assets.lovelaceOf(u.assets), 0n);
+  if (has >= needed) return;
+  if (dryRun) usage(`the wallet has ${ada(has)}, and needs ${ada(needed)}: run it without --dry-run, so that the faucet can pay`);
+  const address = Address.toBech32(await wallet.address());
+  const amount = Number((needed - has) / 1_000_000n) + 100;
+  if (!(await topupOnDevnet(env.provider, address, amount))) usage(`the wallet needs ${ada(needed)}, and YACI_ADMIN_URL isn't set to ask the faucet: ${address}`);
+  console.log(`faucet: ${amount} ADA to ${address}`);
+  for (let i = 0; i < 60; i++) {
+    const now = (await wallet.getWalletUtxos()).reduce((s, u) => s + Assets.lovelaceOf(u.assets), 0n);
+    if (now >= needed) return;
+    await sleep(500);
+  }
+  throw new Error("the faucet's Ada doesn't show after 30 s");
+}
+
+async function setup() {
+  const seedAda = adaArg(opts.ada ?? "1000", "--ada");
+  let state = opts.fresh ? undefined : loadState();
+  let c = state && (await config(state.seed));
+  let live = c !== undefined && (await isLive(c));
+
+  if (!live) {
+    // Nothing on this chain: a first run, a devnet that was reset, rebuilt contracts, or
+    // a genesis that failed. Any UTxO will do as the seed.
+    const labels = (opts.pools ?? "TKN0,TKN1").split(",");
+    if (new Set(labels).size !== labels.length) usage("--pools has the same pool twice");
+    const tokens = labels.map(tokenOf);
+    const prices: Rational[] = [];
+    for (const [i, token] of tokens.entries()) {
+      const pool = await findPool(read, d, lpAssetName(ADA, token));
+      if (!pool) usage(`there is no ADA/${labels[i]} pool on this devnet (just minswap pools)`);
+      prices.push({ num: pool!.view.datum.reserveA, den: pool!.view.datum.reserveB });
+    }
+    await topUp(manager, seedAda + 300_000_000n);
+    const seed = (await manager.getWalletUtxos())
+      .filter((u) => u.scriptRef === undefined)
+      .sort((a, b) => (Assets.lovelaceOf(a.assets) < Assets.lovelaceOf(b.assets) ? 1 : -1))[0]!;
+    c = await config(refOf(seed));
+    const defaults = defaultParams({ scripts: c.scripts, d, treasury: await manager.address(), pools: tokens });
+    const params: ParamsDatum = { ...defaults, escapeTimeout: opts.escape === undefined ? defaults.escapeTimeout : scaled(opts.escape, 60_000n, "--escape-minutes") };
+    // Saved first: without the seed, a vault that was created couldn't be found again.
+    if (!dryRun) saveState({ seed: refOf(seed), vault: c.scripts.hashes.vault, pools: labels, txs: [] });
+    await createVault(c, seed, { params, seedAda, prices });
+    live = true;
+  } else {
+    console.log(`the vault is on this chain already (${STATE}); --new makes another one`);
+    if (opts.pools ?? opts.ada ?? opts.escape) console.log("its pools, Ada and params are left as they are");
+  }
+
+  await publishVaultRefs(c!);
+  state = loadState()!;
+  if (!state.registered) {
+    const { txHash } = await registerVault(c!);
+    saveState({ ...loadState()!, registered: txHash });
+  }
+  await status();
+}
+
+async function open() {
+  const state = loadState();
+  if (!state) usage("there is no vault on this devnet yet: run `just vault setup`");
+  const c = await config(state!.seed);
+  if (!(await isLive(c))) {
+    usage(
+      c.scripts.hashes.vault === state!.vault
+        ? "the vault of vault.json isn't on this chain (was the devnet reset?): run `just vault setup`"
+        : "the contracts were rebuilt since the vault was made, so it has other scripts: run `just vault setup` for a new one",
+    );
+  }
+  return openVault(c);
+}
+
+// ---------- commands ----------
+
+async function status() {
+  const s = await open();
+  const { params, vault, returns } = await s.state();
+  const { datum, value } = vault;
+  const names = new Map<string, string>([["lovelace", "ADA"]]);
+  for (const p of params.datum.pools) {
+    names.set(unitOf(p.assetB), labelOf(p.assetB));
+    names.set(unitOf(p.lpAsset), `LP ADA/${labelOf(p.assetB)}`);
+  }
+  const show = (v: Value) =>
+    Object.entries(v)
+      .filter(([unit]) => unit !== unitOf(s.scripts.tokens.vault))
+      .map(([unit, q]) => (unit === "lovelace" ? ada(q) : `${q} ${names.get(unit) ?? unit}`))
+      .join(", ");
+
+  console.log();
+  line("vault", Address.toBech32(s.scripts.addresses.vault));
+  line("shares", `${datum.totalShares} of ${unitOf(s.scripts.shares)}`);
+  line("NAV", `${ada(datum.nav)} at the last settlement`);
+  line("invested", `${ada(datum.invested)}, at a cost of ${ada(datum.cost)}`);
+  line("holds", show(value));
+  const left = datum.lastActivity + params.datum.escapeTimeout - BigInt(Date.now());
+  line("manager", `last active ${new Date(Number(datum.lastActivity)).toISOString()}; ${left > 0n ? `users can leave alone in ${left / 1000n} s` : "users can leave alone"}`);
+  if (params.datum.paused) line("paused", "no deposits");
+  for (const [i, p] of await s.pools()) {
+    const { reserveA, reserveB } = p.view.datum;
+    const off = (Number(reserveA * p.price.den - p.price.num * reserveB) / Number(p.price.num * reserveB)) * 100;
+    line(`pool ${i}`, `ADA/${labelOf(p.config.assetB)}: spot ${off.toFixed(2)}% from the oracle's price, which is ${(BigInt(Date.now()) - p.publishedAt) / 1000n} s old`);
+  }
+  for (const [i, o] of datum.pending.entries()) line(`in flight ${i}`, `sent ${show(o.sent)}, for at least ${show(o.minReturn)}`);
+  for (const u of returns) {
+    const v: Value = {};
+    for (const unit of Assets.getUnits(u.assets)) v[unit] = Assets.getByUnit(u.assets, unit);
+    line("to collect", `${refOf(u)}: ${show(v)}`);
+  }
+  line("on Minswap", `${(await s.dexOrders()).length} order(s) waiting for a batcher`);
+  for (const o of await s.userOrders()) {
+    const { action } = o.order;
+    line("user order", `${refOf(o.utxo)}: ${action.type === "Deposit" ? `deposit ${ada(action.lovelace)}` : `withdraw ${action.shares} shares`}`);
+  }
+}
+
+async function send() {
+  if (rest.length === 0 || rest.length % 3 !== 0) usage("send takes <action> <TKNi> <amount>, once or more");
+  const s = await open();
+  const { params, vault } = await s.state();
+  const actions: DexAction[] = [];
+  for (let i = 0; i < rest.length; i += 3) {
+    const [type, label, amount] = rest.slice(i, i + 3) as [string, string, string];
+    if (type !== "zap-in" && type !== "zap-out" && type !== "remove" && type !== "swap") usage(`unknown action "${type}"`);
+    const token = unitOf(tokenOf(label));
+    const pool = params.datum.pools.findIndex((p) => unitOf(p.assetB) === token);
+    if (pool < 0) usage(`the vault has no ADA/${label} pool: its pools are ${params.datum.pools.map((p) => labelOf(p.assetB)).join(", ")}`);
+    const unit = type === "swap" ? token : unitOf(params.datum.pools[pool]!.lpAsset);
+    if (type === "zap-in" && amount === "all") usage("zap-in takes an amount of Ada: the vault must keep some");
+    actions.push({
+      type: type as DexAction["type"],
+      pool,
+      amount: type === "zap-in" ? adaArg(amount, "amount") : amount === "all" ? (vault.value[unit] ?? 0n) : scaled(amount, 1n, "amount"),
+    });
+  }
+  const slippageBps = opts.slippage === undefined ? undefined : scaled(opts.slippage, 100n, "--slippage");
+  const { plan } = await s.rebalance(actions, {
+    options: { ...(opts.killable && { killable: true }), ...(slippageBps !== undefined && { slippageBps }) },
+  });
+  console.log(`${plan.orders.length} order(s) on Minswap. Fill them with \`just vault batch\`, and then \`just vault collect\`.`);
+}
+
+/** Signs as a user; gets Ada from the faucet if it has too little. */
+async function user(needed = 10_000_000n) {
+  const wallet = walletFor(accountArg(opts.account, USER_ACCOUNT));
+  await topUp(wallet, needed);
+  return wallet;
+}
+
+async function sharesOf(wallet: Wallet, unit: string, arg: string | undefined) {
+  const has = (await wallet.getWalletUtxos()).reduce((s, u) => s + Assets.getByUnit(u.assets, unit), 0n);
+  const n = arg === "all" ? has : scaled(arg, 1n, "shares");
+  if (n <= 0n || n > has) usage(`the wallet has ${has} shares`);
+  return n;
+}
+
+const asAnyone = () => (opts.as === undefined ? undefined : walletFor(accountArg(opts.as, USER_ACCOUNT)));
+const FEE = 1_000_000n;
+
+const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
+  setup,
+  status,
+  send,
+  async flow() {
+    const s = await open();
+    const label = opts.pool ?? "TKN0";
+    const token = unitOf(tokenOf(label));
+    const pool = (await s.state()).params.datum.pools.findIndex((p) => unitOf(p.assetB) === token);
+    if (pool < 0) usage(`the vault has no ADA/${label} pool`);
+    if (dryRun) usage("flow has no --dry-run: each step needs the one before");
+    const deposit = adaArg(opts.deposit ?? "500", "--deposit");
+    const wallet = await user(deposit + 50_000_000n);
+    const batcher = walletFor(BATCHER_ACCOUNT);
+    await topUp(batcher, 100_000_000n);
+    await runFlow(s, { user: wallet, batcher, pool, deposit, amount: adaArg(opts.ada ?? "200", "--ada"), log: console.log });
+    console.log("\nevery step passed.");
+    await status();
+  },
+  async prices() {
+    await (await open()).publishPrices(decimal(opts.times ?? "1", "--times"));
+  },
+  async collect() {
+    const { plan, collected } = await (await open()).rebalance([], { as: asAnyone(), donations: opts.donations });
+    console.log(`collected ${collected} output(s); performance fee ${ada(plan.fee)}`);
+  },
+  async cancel() {
+    const { orders } = await (await open()).cancelDex(asAnyone());
+    console.log(`cancelled ${orders.length} order(s): take in the refunds with \`just vault collect\``);
+  },
+  async settle() {
+    const { nav, fills, skipped } = await (await open()).settle();
+    console.log(`NAV ${ada(nav)}; ${fills.length} order(s) filled`);
+    for (const x of skipped) console.log(`left out: ${x.why}`);
+  },
+  async params() {
+    const change: Partial<ParamsDatum> = {};
+    if (opts.paused !== undefined) {
+      if (!["true", "false"].includes(opts.paused)) usage("--paused takes true or false");
+      change.paused = opts.paused === "true";
+    }
+    if (opts.escape !== undefined) change.escapeTimeout = scaled(opts.escape, 60_000n, "--escape-minutes");
+    if (Object.keys(change).length === 0) usage("params needs something to change: --paused, --escape-minutes");
+    await (await open()).updateParams(change);
+  },
+  async batch() {
+    const batcher = walletFor(BATCHER_ACCOUNT);
+    await topUp(batcher, 100_000_000n);
+    const done = await (await open()).batch(batcher);
+    console.log(done.length === 0 ? "the vault has no order on Minswap" : `${done.length} batch(es): take in the results with \`just vault collect\``);
+  },
+  async deposit() {
+    const lovelace = adaArg(rest[0], "amount");
+    await (await open()).placeOrder(await user(lovelace + 20_000_000n), { action: { type: "Deposit", lovelace }, fee: FEE, minOut: 1n });
+    console.log("the manager fills it with `just vault settle`");
+  },
+  async withdraw() {
+    const s = await open();
+    const wallet = await user();
+    const shares = await sharesOf(wallet, unitOf(s.scripts.shares), rest[0]);
+    await s.placeOrder(wallet, { action: { type: "Withdraw", shares }, fee: FEE, minOut: 1n });
+    console.log("the manager fills it with `just vault settle`");
+  },
+  async "cancel-order"() {
+    await (await open()).cancelOrders(await user());
+  },
+  async exit() {
+    const s = await open();
+    const wallet = await user(20_000_000n);
+    await s.exit(wallet, await sharesOf(wallet, unitOf(s.scripts.shares), rest[0]));
+  },
+};
+
+try {
+  await run[command as (typeof COMMANDS)[number]]();
+} catch (e) {
+  const reasons: string[] = [];
+  for (let x = e as { message?: string; cause?: unknown } | undefined; x?.message; x = x.cause as typeof x) {
+    if (!reasons.includes(x.message)) reasons.push(x.message);
+  }
+  console.error(`\n${reasons.join("\n  because: ")}`);
+  process.exit(1);
+}
