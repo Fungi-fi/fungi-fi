@@ -54,15 +54,15 @@ export function deriveVault(bp: Blueprint, seed: string, networkId: number) {
 
   const params = assetClass(tokens.params);
   const both = [params, assetClass(tokens.vault)];
-  const settle = script(bp, "v2/settle.settle.withdraw", both);
+  const settle = script(bp, "enoki/settle.settle.withdraw", both);
   const scripts = {
-    params: script(bp, "v2/params.params.spend", [params]),
-    vault: script(bp, "v2/vault.vault.spend", [params]),
+    params: script(bp, "enoki/params.params.spend", [params]),
+    vault: script(bp, "enoki/vault.vault.spend", [params]),
     settle,
-    rebalance: script(bp, "v2/rebalance.rebalance.withdraw", both),
-    exit: script(bp, "v2/exit.exit.withdraw", both),
-    dexOwner: script(bp, "v2/dex_owner.dex_owner.withdraw", both),
-    order: script(bp, "v2/order.order.spend", [Data.bytearray(scriptHash(settle))]),
+    rebalance: script(bp, "enoki/rebalance.rebalance.withdraw", both),
+    exit: script(bp, "enoki/exit.exit.withdraw", both),
+    dexOwner: script(bp, "enoki/dex_owner.dex_owner.withdraw", both),
+    order: script(bp, "enoki/order.order.spend", [Data.bytearray(scriptHash(settle))]),
   };
   const hashes = Object.fromEntries(Object.entries(scripts).map(([k, s]) => [k, scriptHash(s)])) as Record<
     keyof typeof scripts,

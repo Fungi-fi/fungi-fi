@@ -13,7 +13,7 @@ import { vaultIdentity } from "./txs.js";
 const percent = (n: number): Rational => ({ num: BigInt(n), den: 100n });
 const MINUTE = 60_000n;
 
-/** `max_pools` in validators/v2/params.ak: valuing each one costs. */
+/** `max_pools` in validators/enoki/params.ak: valuing each one costs. */
 export const MAX_POOLS = 10;
 
 export function defaultParams(p: {

@@ -32,7 +32,7 @@ const ADA_UNIT = 1_000_000n;
 export function worldParts() {
   const minswap = loadMinswapBlueprint();
   const project = loadProjectBlueprint();
-  return minswap && project?.validators.some((v) => v.title.startsWith("v2/")) && aikenAvailable() ? { minswap, project } : undefined;
+  return minswap && project?.validators.some((v) => v.title.startsWith("enoki/")) && aikenAvailable() ? { minswap, project } : undefined;
 }
 
 export type TestPool = { token: Asset; ada: bigint; amount: bigint; fee: bigint; feeSharing?: bigint };

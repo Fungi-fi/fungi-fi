@@ -32,7 +32,7 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   const other = parts!.project.validators.find((v) => v.title.startsWith("tokens."))!;
   let project = {
     ...parts!.project,
-    validators: parts!.project.validators.map((v) => (v.title.startsWith("v2/rebalance.") ? { ...v, compiledCode: other.compiledCode } : v)),
+    validators: parts!.project.validators.map((v) => (v.title.startsWith("enoki/rebalance.") ? { ...v, compiledCode: other.compiledCode } : v)),
   };
   vi.doMock("../minswap/cli-common.js", async (original) => ({
     ...(await original<object>()),
