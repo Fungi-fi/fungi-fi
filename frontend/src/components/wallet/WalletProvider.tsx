@@ -29,8 +29,12 @@ import type { ConfigResponse, SummaryResponse, TxAction, TxParams } from "@/lib/
 const WALLET_KEY = "fungi-fi:wallet";
 const LOG_KEY = "fungi-fi:log";
 
-/** How often to look again while one of the user's orders waits for `settle`. */
+/** How often to look again while something is expected to change. */
 const ORDER_POLL_MS = 10_000;
+/** How long to look after a transaction: on a public network, blocks can be minutes apart. */
+const WATCH_SUBMITTED_MS = 5 * 60_000;
+/** How long to look after the last order is gone: its result may reach the wallet later. */
+const WATCH_FILLED_MS = 2 * 60_000;
 
 const DEV_WALLET: InstalledWallet = { key: DEV_WALLET_KEY, name: "Devnet wallet" };
 
@@ -91,6 +95,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<WalletState["pending"]>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const refreshTimers = useRef<number[]>([]);
+  /** Look again regularly until then (a time in ms). */
+  const watchUntil = useRef(0);
 
   useEffect(() => {
     fetchConfig()
@@ -130,7 +136,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const refreshFor = useCallback(async (w: ConnectedWallet) => {
     setRefreshing(true);
     try {
-      setSummary(await fetchSummary(w));
+      const next = await fetchSummary(w);
+      setSummary(next);
+      if (next.orders.length > 0) watchUntil.current = Math.max(watchUntil.current, Date.now() + WATCH_FILLED_MS);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -174,14 +182,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => refreshTimers.current.forEach((t) => window.clearTimeout(t)), []);
 
-  // While an order waits for the manager's `settle`, look again regularly: it's filled
-  // when it leaves the order address and the shares (or the Ada) reach the wallet.
-  const waiting = (summary?.orders.length ?? 0) > 0;
+  // Look again regularly after a transaction, until it's in a block, and while an order
+  // waits for the manager's `settle`: it's filled when it leaves the order address and the
+  // shares (or the Ada) reach the wallet.
   useEffect(() => {
-    if (!wallet || !waiting) return;
-    const id = window.setInterval(() => void refreshFor(wallet), ORDER_POLL_MS);
+    if (!wallet) return;
+    const id = window.setInterval(() => {
+      if (Date.now() < watchUntil.current) void refreshFor(wallet);
+    }, ORDER_POLL_MS);
     return () => window.clearInterval(id);
-  }, [wallet, waiting, refreshFor]);
+  }, [wallet, refreshFor]);
 
   const disconnect = useCallback(() => {
     localStorage.removeItem(WALLET_KEY);
@@ -211,10 +221,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           localStorage.setItem(LOG_KEY, JSON.stringify(next));
           return next;
         });
-        // Chain indexers lag a little behind submission; refresh a few times.
-        refreshTimers.current.push(
-          ...[3_000, 10_000, 30_000].map((ms) => window.setTimeout(() => void refreshFor(wallet), ms)),
-        );
+        // The devnet shows it within seconds; elsewhere the interval above finds it.
+        watchUntil.current = Date.now() + WATCH_SUBMITTED_MS;
+        refreshTimers.current.push(window.setTimeout(() => void refreshFor(wallet), 3_000));
         return txHash;
       } catch (e) {
         setError((e as Error).message);

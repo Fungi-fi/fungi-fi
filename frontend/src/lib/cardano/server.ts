@@ -401,7 +401,7 @@ const KNOWN_FAILURES: Array<[RegExp, string]> = [
     "The transaction is missing a required signature. To cancel an order, connect the wallet that placed it.",
   ],
   [/OutsideValidityInterval/, "The transaction expired before it reached the chain. Please try again."],
-  [/ECONNREFUSED|fetch failed/i, "Can't reach the chain. Is the devnet running (`just -f devnet/Justfile dev`)?"],
+  [/ECONNREFUSED|fetch failed/i, "The server can't reach the chain. Try again in a moment. On the devnet, check that it's running (`just -f devnet/Justfile dev`)."],
 ];
 
 /** Route-handler helper: run fn, return JSON, map failures to a 4xx/5xx with a message. */

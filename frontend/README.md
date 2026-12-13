@@ -12,7 +12,7 @@ decides when, and `just vault keeper` builds the transaction and asks before sen
 and paid at the NAV of that `settle`, so the figures the page shows before then are estimates.
 
 > **Not audited, and not ready for mainnet** (see `spec/vault.md`, Open points). It runs on the local
-> devnet today. Preprod will work once the vault is set up there (`off-chain/preprod.md`).
+> devnet and on preprod, where deposits, withdrawals and cancels were tested on 2026-12-13.
 
 ## Run it on the devnet
 
@@ -86,7 +86,7 @@ signed tx ───────────────────────�
 - `src/lib/cardano/provider.ts`: Yaci (with the fixes from `off-chain/src/node.ts`), Blockfrost or Koios,
   and the devnet wallet.
 - `src/lib/cardano/browser.ts`, `src/components/wallet/WalletProvider.tsx`: wallets, and the page's state.
-  It looks again every 10 s while one of your orders waits.
+  It looks again every 10 s for 5 minutes after a transaction, and while one of your orders waits.
 
 ### The transactions
 
