@@ -27,6 +27,11 @@ Thumbs.db
 # Minswap devnet deployment output (changes with every devnet reset)
 off-chain/minswap/deployed/
 
+# Logs of `just -f devnet/Justfile full`
+devnet/logs/full/
+# The Yaci shell's command history
+devnet/yaci-cli.history
+
 # Porcini: local settings and its SQLite snapshot database
 porcini/.env
 porcini/*.sqlite

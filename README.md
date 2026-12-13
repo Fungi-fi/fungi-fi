@@ -59,6 +59,12 @@ The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test
 just test-integration
 ```
 
+For a devnet with everything on it — Minswap and its pools, the vault, Porcini, an automatic keeper and simulated traders — there is one command, which starts a new chain ([`devnet/README.md`](devnet/README.md#everything-at-once)):
+
+```bash
+just -f devnet/Justfile full
+```
+
 ## Porcini: Minswap pool indexer
 
 The `porcini/` directory polls the devnet's Minswap V2 liquidity pools (default every 5 minutes, set with `POLL_INTERVAL`), stores the snapshots in SQLite and serves them over HTTP (`/pools`, `/pools/:id/history`, `/health`, …). Start it after the devnet, in a second terminal. It waits for the devnet to come up:

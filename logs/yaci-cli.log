@@ -669,3 +669,9 @@ Caused by: java.net.ConnectException: connect(..) failed with error(-61): Connec
 2026-12-13 13:31:52,229 [           main] WARN  o.s.m.p.p.SyncStatelessMcpPromptProvider - No prompt methods found in the provided prompt objects: []
 2026-12-13 13:31:52,229 [           main] WARN  o.s.m.p.c.SyncStatelessMcpCompleteProvider - No complete methods found in the provided complete objects: []
 2026-12-13 13:31:52,229 [           main] WARN  o.s.m.p.t.SyncStatelessMcpToolProvider   - No tool methods found in the provided tool objects: []
+2026-12-13 17:26:42,050 [           main] WARN  org.jline                                - Unable to create a system terminal, creating a dumb terminal (enable debug logging for more information)
+2026-12-13 17:26:42,082 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-13 17:26:42,082 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-13 17:26:42,082 [           main] WARN  o.s.m.p.p.SyncStatelessMcpPromptProvider - No prompt methods found in the provided prompt objects: []
+2026-12-13 17:26:42,082 [           main] WARN  o.s.m.p.c.SyncStatelessMcpCompleteProvider - No complete methods found in the provided complete objects: []
+2026-12-13 17:26:42,082 [           main] WARN  o.s.m.p.t.SyncStatelessMcpToolProvider   - No tool methods found in the provided tool objects: []

@@ -71,11 +71,11 @@ Transaction building & submission. It **consumes** `blueprint/plutus.json` and r
 
 ### Devnet — Yaci DevKit (`devnet/`, TypeScript)
 
-A local throwaway chain for development and integration tests. Its `dev` is a **provider** of the `.env` connection vars. Official docs: https://devkit.yaci.xyz
+A local throwaway chain for development and integration tests. Its `dev` is a **provider** of the `.env` connection vars. Its `full` starts a new chain with Minswap, the vault, Porcini, an automatic keeper and traders on it (`devnet/scripts/full.mjs`): it runs the other components' `just` commands, so keep it in step when you rename one. Official docs: https://devkit.yaci.xyz
 
 ### Pool indexer — Porcini (`porcini/`, TypeScript)
 
-Polls the devnet's Minswap V2 pools every `POLL_INTERVAL` (default 5m), stores the snapshots in SQLite and serves them over HTTP. It also reads the vault and decides what its manager should do next (`spec/porcini.md`), but never signs or submits: `just vault keeper` in `off-chain/` reads `/vault/decision` over HTTP (`PORCINI_URL`, default `http://127.0.0.1:3000`), and asks before each transaction. It's a **consumer** that reads three files and imports no code: the shared `.env` (re-read on every poll), and from `off-chain/minswap/deployed/devnet/`, `script.json`, which `just -f off-chain/Justfile minswap all` writes, and `vault.json`, which `just vault setup` writes. All may be absent: without the first two, runs are recorded as `skipped`; without the last, there is no decision. Its `dev` waits for the devnet before it starts; `devnet/scripts/devnet-test.sh` runs its integration test against the ephemeral devnet. The pool datum layout is Minswap's (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`); keep `src/pools.ts` in step with it. The vault's maths and datums are ported from `off-chain/vault/`: keep `src/vault.ts` and `src/vault-state.ts` in step with them. See `porcini/README.md`.
+Polls the devnet's Minswap V2 pools every `POLL_INTERVAL` (default 5m; 1m with its `dev`, which decides at the fast pace for tests), stores the snapshots in SQLite and serves them over HTTP. It also reads the vault and decides what its manager should do next (`spec/porcini.md`), but never signs or submits: `just vault keeper` in `off-chain/` reads `/vault/decision` over HTTP (`PORCINI_URL`, default `http://127.0.0.1:3000`), and asks before each transaction. It's a **consumer** that reads three files and imports no code: the shared `.env` (re-read on every poll), and from `off-chain/minswap/deployed/devnet/`, `script.json`, which `just -f off-chain/Justfile minswap all` writes, and `vault.json`, which `just vault setup` writes. All may be absent: without the first two, runs are recorded as `skipped`; without the last, there is no decision. Its `dev` waits for the devnet before it starts; `devnet/scripts/devnet-test.sh` runs its integration test against the ephemeral devnet. The pool datum layout is Minswap's (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`); keep `src/pools.ts` in step with it. The vault's maths and datums are ported from `off-chain/vault/`: keep `src/vault.ts` and `src/vault-state.ts` in step with them. See `porcini/README.md`.
 
 ### Frontend — FungiFi web app (`frontend/`, Next.js + TypeScript)
 
@@ -122,6 +122,7 @@ Then run `/cardano-context` to persist Cardano directives into this project. (Ot
 ## Gotchas
 
 - **Don't hand-edit connection URLs in `.env`.** They're populated at runtime by whichever component provides a local endpoint (see Golden rule 3). Blank is a valid state — it means "use the public fallback."
+- **Any `yaci-devkit` command kills the running devnet**, even `yaci-devkit --version`, and so do `just test` and `just test-integration`. Ask before you run one.
 - **`blueprint/plutus.json` is a build artifact**, not source. It won't exist until an on-chain build has run; regenerate it with `just build` rather than editing it by hand.
 - **Keep the interface contract intact.** If you add or swap a component, make it read/write the same `blueprint/` and `.env` keys — that's what keeps the stack composable without per-pair glue.
 - **Don't add a top-level `dev` target** or make one component import another's source. Cross-component coupling belongs in the contract, not the code.
