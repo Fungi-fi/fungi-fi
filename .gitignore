@@ -26,3 +26,4 @@ Thumbs.db
 
 # Minswap devnet deployment output (changes with every devnet reset)
 off-chain/minswap/deployed/
+/on-chain/fungi-fi
