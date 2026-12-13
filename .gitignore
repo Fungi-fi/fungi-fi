@@ -33,3 +33,7 @@ porcini/*.sqlite
 porcini/*.sqlite-shm
 porcini/*.sqlite-wal
 /on-chain/fungi-fi
+
+# Frontend: its own .gitignore covers .next/ and .env*. `build/` above would also
+# hide its /api/tx/build route, which is source.
+!frontend/src/app/api/tx/build/
