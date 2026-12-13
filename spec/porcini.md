@@ -4,7 +4,7 @@
 > DEX V2, and how a user's deposit or withdrawal turns into Minswap orders. It
 > computes; it never signs or submits. Code: `porcini/src/` (`math.ts`,
 > `quote.ts`, `yield.ts`, `strategy.ts`, `vault.ts`, `vault-state.ts`,
-> `decide.ts`), served by `server.ts`.
+> `decide.ts`, `advisor.ts`, `scorecard.ts`), served by `server.ts`.
 
 ## Scope
 
@@ -17,7 +17,9 @@
 
 Its output is the **decision** for the vault ([below](#decisions-decidets)): the next thing that the manager should do, with the amount of each trade. The [keeper](vault.md#the-keeper) in `off-chain/`, which has the manager's key, carries it out with the transactions of [`vault.md`](vault.md). Those quote each trade again from the pool, and the vault's scripts check it, so a wrong decision can cost fees and slippage within the vault's limits, and nothing else.
 
-Yields come from Porcini's own snapshots. Quotes and the vault are read from the chain. It shares no code with `off-chain/` (AGENTS.md rule 5): `math.ts` and `vault.ts` are ports. What it has to know is in two files that `off-chain/` writes: `script.json` for Minswap, and the `onChain` part of `vault.json` for the vault.
+Yields come from Porcini's own snapshots. For a decision, the vault and its pools are read from the chain; the quote routes use the latest snapshot. It shares no code with `off-chain/` (AGENTS.md rule 5): `math.ts` and `vault.ts` are ports. What it has to know is in two files: `script.json` for Minswap, which `off-chain/` writes for the devnet and Minswap publishes for preprod, and the `onChain` part of the `vault.json` that `off-chain/` writes for the vault.
+
+It follows **one vault, with one strategy**: the settings below. Several vaults, each with its own strategy, are [planned](vault.md#more-than-one-vault).
 
 ## Units and rounding
 
@@ -52,7 +54,7 @@ Each quote is a pure function of one pool state. It assumes the pool's base fees
 
 ## Yield (`yield.ts`)
 
-Porcini measures a pool over a window (default 24 h) from its stored snapshots:
+Porcini measures a pool over a window (24 h at the normal [pace](#pace)) from its stored snapshots:
 
 | Figure | Definition |
 |---|---|
@@ -76,7 +78,7 @@ The strategy is built to be safe enough for our own money. Every rule errs towar
 | Setting | Default | Why |
 |---|---|---|
 | `minTvlLovelace` | 20,000 ADA | Shallow pools have high price impact and can be manipulated |
-| `minHistoryMs` | 1 h | A yield measured over minutes is noise |
+| `minHistoryMs` | 1 h (3 minutes at the fast [pace](#pace)) | A yield measured over minutes is noise |
 | `maxPoolShareBps` | 100 (1%) | Keeps price impact and exit cost low |
 | `maxVaultShareBps` | 3,000 (30%) | No more than 30% of the vault in one pool |
 | `cashReserveBps` | 500 (5%) | Kept as ADA, so small withdrawals need no orders |
@@ -101,17 +103,17 @@ Eligible pools are ranked by `netApy`, highest first. Every pool is returned, an
 
 ### Allocation (`allocate`)
 
-Input: the vault's deployable ADA (`capital`), and the ranked pools with their current states.
+Input: the ADA that can be used (`capital`), and the ranked pools with their current states.
 
 1. **Reserve:** `deployable = capital − capital · cashReserveBps / 10000`. For the vault, it's a part of the NAV instead ([Investing](#investing)).
-2. **Sizing:** walk the eligible pools in rank order. Each pool's size is `min(remaining, capital · maxVaultShareBps / 10000, 2·reserveA · maxPoolShareBps / 10000)`.
+2. **Sizing:** walk the eligible pools in rank order. Each pool's size is `min(remaining − overhead, capital · maxVaultShareBps / 10000 − held, 2·reserveA · maxPoolShareBps / 10000 − held)`. `overhead` is what an order ties up, `maxBatcherFee + outputAda + txFeeLovelace` (4.4 ADA), and `held` is what is in the pool already.
 3. **Shape:** deposit one-sided, `amountA = size` and `amountB = 0`. Minswap's deposit already swaps the optimal amount internally, in one order. Swapping first and then depositing balanced would cost a second batcher fee for at best the same LP.
 4. **Worth it?** Compute the cost of getting in and out:
    - `entryCost = orderCost + (size − positionValue(expectedLp))`
    - `exitCost = orderCost + (positionValue(expectedLp) − zapOutToA(expectedLp))`
 
    The deposit goes ahead only if `size · netApy · horizonDays / 365 ≥ safetyFactor · (entryCost + exitCost)`.
-5. If the vault wouldn't accept the deposit, the next pool gets the ADA.
+5. If the deposit isn't worth it, or the vault wouldn't accept it, the next pool gets the ADA.
 6. Anything not placed stays as ADA (`unallocated`), with the reason.
 
 ### Rebalance (`rebalance`)
@@ -195,8 +197,9 @@ The pools that earn least go first, and only as much as is missing, counted at e
 
 ### Leaving
 
-The rules of [Rebalance](#rebalance-rebalance), with two differences:
+The rules of [Rebalance](#rebalance-rebalance), with three differences:
 
+- **Only the sale.** A decision is one step, so a move is the zap-out alone. Once it's collected, [Investing](#investing) places the ADA, by its own rules. The pool to move to must be `active`, and its yield known over the longer window too.
 - **A longer look.** A position is judged on its yield over 7 days (`exitWindowMs`), known for at least half of that. Over one day, a move of the price of 7% outweighs a fee yield of 15% a year, and the position would be sold and bought back.
 - **In parts.** The vault refuses to sell at more than `max_slippage` under the oracle's value. An order sells the most that passes with 0.2% to spare (`fillMarginBps`), so that a small move doesn't leave it waiting. The rest follows in the next rounds. A part under 240 ADA isn't worth its order, and waits for the pool and the oracle to agree better.
 
@@ -208,7 +211,7 @@ The rules of [Allocation](#allocation-allocate), where:
 - the reserve is the larger of `cashReserveBps` and the vault's `min_buffer`, of the NAV;
 - the cap is the smaller of `maxVaultShareBps` and the pool's `max_weight`;
 - the NAV is the less favourable of the one now and the one of the latest `settle`, which is what the vault checks;
-- a pool is ranked by **the lower of its yields** over 1 and 7 days, once the latter is known. Otherwise one would buy what the other sells;
+- a pool is ranked by **the lower of its yields** over 1 and 7 days (the windows of the [pace](#pace)), once half of the latter is known. Otherwise one would buy what the other sells;
 - a pool is left out if the vault's `max_slippage` wouldn't let the position out again, which is the case when its fees are over about 1.6%.
 
 ## Scorecard and backtest (`scorecard.ts`)
@@ -275,13 +278,15 @@ Unallocated ADA counts as no gain and no loss. The stored pools don't contain th
 | `GET /positions/report?poolId=&lp=&deposited=&since=` | position report |
 | `GET /backtest?ada=&since=&window=1h` | backtest |
 
-Bigints are returned as strings. The `/vault` routes answer 404 if there's no connection or no vault. `just -f porcini/Justfile report vault` prints the same without the server, and the server logs the decision after each poll, when it changes.
+Bigints are returned as strings. `window` and `exitWindow` are those of the [pace](#pace) by default; the table has the normal ones. The `/vault` routes answer 404 if there's no connection or no vault. `just -f porcini/Justfile report vault` prints the same without the server, and the server logs the decision after each poll, when it changes.
 
 ## Not yet
 
 - Multi-hop or token/token pools. Only ADA/token pools are eligible.
 - Calibrated risk. The impermanent-loss penalty is a heuristic, and the strategy settings are first guesses to tune on the devnet with the simulator running.
-- Carrying the decisions out unattended. [`just vault keeper`](vault.md#the-keeper) asks before each transaction.
+- Carrying the decisions out unattended, anywhere but on the devnet. [`just vault keeper`](vault.md#the-keeper) asks before each transaction. With `--yes` it doesn't, and only runs on the devnet: it has no limits of its own.
+- More than one vault, and a strategy for each ([planned](vault.md#more-than-one-vault)).
+- DEXes other than Minswap V2. Neither Porcini nor the vault's contracts know another one.
 - Suggesting pools that the vault doesn't list. Porcini says nothing about them; only the admin can add one.
 - The token that `just vault send remove` leaves in the vault. Porcini counts it, but doesn't swap it.
 - Spam. `settle` fills any valid order, whatever its fee, and each one costs the manager.

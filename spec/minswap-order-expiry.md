@@ -97,8 +97,8 @@ input with the i-th output:
 - the output goes to `refund_receiver`;
 - the output's lovelace ≥ the order's lovelace − `max_tip`, and every other
   token is returned exactly;
-- the output's datum matches `refund_receiver_datum` (`is_valid_datum`) when
-  the receiver is a script: none for `EODNoDatum`, the hash for
+- the output's datum matches `refund_receiver_datum` (`is_valid_datum`), whether
+  the receiver is a key or a script: none for `EODNoDatum`, the hash for
   `EODDatumHash`, the inline datum hashing to it for `EODInlineDatum`.
 
 What the builder does:
@@ -165,9 +165,8 @@ nothing is submitted without `--submit`.
 - The expired-order-cancel reward address must be registered. `deploy.ts
   stake` registers it on the devnet. On preprod and mainnet Minswap
   registered it; that can't be checked offline.
-- The same Plutus V2 script-data-hash and 0-ADA-withdrawal risks as the batch
-  (`minswap-liquidity.md`), and the assumption that the devnet's slot clock
-  tracks wall time.
+- The 0-ADA withdrawal from that address. The batch's own works on the devnet
+  (`minswap-liquidity.md`), but this script's hasn't been tried.
 - `--max-tip` defaults to 0: the owner (or anyone willing to pay the fee for
   nothing) returns the order. Whether Minswap's own bots return expired
   orders, and for what tip, is not documented in the vendored code.

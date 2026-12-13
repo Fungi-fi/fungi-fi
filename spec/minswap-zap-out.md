@@ -114,13 +114,13 @@ LP than it zaps out.
 - A zap-out pays no more than a withdrawal followed by a swap of the unwanted
   share: the swap is priced with the trading fee against the post-withdrawal
   reserves.
-- The LP burned from circulation (`total_liquidity − lp`) returns to the
-  pool's value, as in a withdrawal.
+- The `lp` handed back returns to the pool's value, and `total_liquidity` falls
+  by as much, as in a withdrawal.
 
 ## CLI
 
 ```
-just -f off-chain/Justfile minswap-zap-out <assetX> <assetY> <lpAmount|all> <assetOut> [--slippage 1] [--killable] [--expires-in MIN [--max-tip L]] [--max-batcher-fee L] [--output-ada L] [--account N] [--submit]
+just -f off-chain/Justfile minswap-zap-out <assetX> <assetY> <lpAmount|all> <assetOut> [--slippage 1] [--killable] [--expires-in MIN [--max-tip L]] [--max-batcher-fee L] [--output-ada L] [--account N | --script] [--dry-run] [--submit]
 just -f off-chain/Justfile minswap-liquidity batch <assetX> <assetY> [<txHash#index>…]   (devnet batcher: account 1)
 just -f off-chain/Justfile minswap-liquidity orders | cancel <txHash#index>…
 ```
@@ -144,13 +144,12 @@ The code is what runs on chain, so this spec follows it:
 
 ## Not yet verified on chain
 
-- No zap-out order or a batch filling one has been submitted on any network.
-  The checks are offline: `math.ak`'s vector, independently worked outputs,
+- No zap-out order of ours is recorded on preprod or mainnet. On the devnet, the
+  [vault](vault.md)'s have been filled and collected. The rest is checked
+  offline: `math.ak`'s vector, independently worked outputs,
   order → batch round trips (both directions, fee sharing, zap-out-all,
   killed, swap + zap-out in one batch) whose resulting pool still reads as
   valid, and the step's encoding.
-- The batch-level risks in `minswap-liquidity.md` (0-ADA withdrawal, Plutus V2
-  script data hash, devnet slot clock) apply unchanged.
 - The batcher fee (2 ADA, the full maximum) and the absence of dynamic fees
   were observed on mainnet on 2026-12-11 ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).
   Re-run `just minswap-calibrate mainnet` before relying on them.

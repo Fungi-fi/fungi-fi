@@ -224,15 +224,15 @@ So:
 
 ### Still not like mainnet
 
-- **Routing.** About 40% of sampled mainnet batches route through 2–3 pools in
+- **Routing.** 11 of the 46 sampled mainnet batches route through 2–3 pools in
   one transaction (`pool_input_indexes_opt = Some`). fungi-fi batches one pool.
   The fee rules per pool are the same, but the order of fills, and so the
   exact amounts, can differ.
 - **Batcher behaviour.** When Minswap's batcher picks up an order, in what
   order and how quickly is off chain and not observed here.
-- **Fee-sharing withdrawals.** No WithdrawFeeSharing appeared in the samples.
-  Sampled pools carry unwithdrawn balances (e.g. ADA/MIN: 34 ADA and
-  2,048 MIN), so how often Minswap withdraws is unknown.
+- **Fee-sharing withdrawals.** One WithdrawFeeSharing appeared in the mainnet
+  sample. Sampled pools carry unwithdrawn balances (e.g. ADA/MIN: 1,705 MIN),
+  so how often Minswap withdraws is unknown.
 - **When fee sharing is set.** On preprod, an UpdatePoolFee came 34 s after a
   batch on an existing pool. How soon a new mainnet pool gets its fee sharing
   was not observed.
@@ -289,9 +289,10 @@ fungi-fi follows the code.
 
 ## Not yet verified on chain
 
-- **The three admin transactions** have not been submitted on the devnet. The
-  devnet was down. UpdatePoolFee's datum matches a real preprod transaction
-  byte for byte, but the built transactions have not been through the ledger.
+- **Two of the three admin transactions**, UpdateDynamicFee and
+  WithdrawFeeSharing, have no recorded submission. UpdatePoolFee has run on the
+  devnet, once for each starting pool, and its datum matches a real preprod
+  transaction byte for byte.
 - **A batch with `Some(vol)`** on a pool that allows a dynamic fee. No mainnet
   or preprod batch has sent one.
 - **The calibration is a snapshot** (mainnet 2026-12-12, preprod 2026-12-11). Minswap can change fees,

@@ -7,6 +7,9 @@ The users' side of fungi-fi's vault ([`spec/vault.md`](../spec/vault.md)), built
 - **withdraw**: place an order that hands shares back, for Ada;
 - **cancel** either one, until it's filled.
 
+The page shows one vault, which is all there is now; three, each with its own strategy, are
+[planned](../spec/vault.md#more-than-one-vault).
+
 The page doesn't fill orders. The vault's manager does, with `settle`: [Porcini](../spec/porcini.md)
 decides when, and `just vault keeper` builds the transaction and asks before sending it. Shares are minted
 and paid at the NAV of that `settle`, so the figures the page shows before then are estimates.
@@ -55,10 +58,12 @@ same user as `just vault deposit`, so the CLI and the page see the same shares a
 
 ## Run it on a public network
 
-Without `INDEXER_URL` in fungi-fi's `.env`, the page uses `CARDANO_NETWORK` (or `NEXT_PUBLIC_CARDANO_NETWORK`
-in `frontend/.env.local`), preprod by default. It connects CIP-30 browser wallets as before, and reads the
-vault from `off-chain/minswap/deployed/<network>/vault.json`. Until a vault is set up there, the card says
-so.
+Without `INDEXER_URL`, the page uses `NEXT_PUBLIC_CARDANO_NETWORK` or else `CARDANO_NETWORK`, and preprod if
+neither is set. fungi-fi's `.env` sets `CARDANO_NETWORK=preview`, where there's no vault, so for preprod put
+`CARDANO_NETWORK=preprod` in `frontend/.env.local`, with a blank `INDEXER_URL=` if a devnet wrote one
+([all the steps](../README.md#run-the-web-app-on-preprod)). The page connects CIP-30 browser wallets, and reads
+where the vault is from `off-chain/minswap/deployed/<network>/vault.json`, which isn't in git. Without it, the
+card says that there's no vault.
 
 | Variable (in `frontend/.env.local`) | Default | Notes |
 | --- | --- | --- |

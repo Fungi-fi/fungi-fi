@@ -138,8 +138,8 @@ a factory UTxO the previous pool may have replaced.
 4. **Re-runnable.** A pool that exists with its target settings is skipped; one
    that exists with other settings gets only the fee update.
 5. **Within supply.** `generate` refuses a list that needs more of a token than
-   its initial supply. A token it adds gets ten times what the pools need,
-   and at least 10^15.
+   its initial supply. A token it adds gets a power of ten: at least
+   10^15, and at least ten times what the pools need.
 
 ## Differences from mainnet
 

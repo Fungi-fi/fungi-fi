@@ -13,7 +13,7 @@ It is a development/testing tool, never deployed, which is why it fills the
 
 | Command | What it does |
 |---|---|
-| `just test` | **Self-contained.** Spins up a throwaway devnet, runs the integration test against it, then tears it down — one command, no `just dev` first. If `yaci-devkit` isn't installed, it skips and passes (so CI without it stays green). |
+| `just test` | **Self-contained.** Spins up a throwaway devnet, runs the integration test and the off-chain and Porcini tests against it, then tears it down — one command, no `just dev` first. If `yaci-devkit` isn't installed, it skips and passes (so CI without it stays green). |
 | `just dev` | Start a **persistent** devnet (for iterating on transactions with the off-chain `create`/`redeem`) and write its connection details into `../.env`. Long-running — Ctrl-C to stop. |
 | `just full` | Start a **new** devnet with everything on it, and run it ([below](#everything-at-once)). Long-running — Ctrl-C stops all of it. |
 | `just clean` | Stop the devnet and clear the connection details from `../.env`. |
@@ -21,7 +21,7 @@ It is a development/testing tool, never deployed, which is why it fills the
 
 `just test` drives the devnet lifecycle in `scripts/devnet-test.sh` (start →
 wait until the chain is advancing and the faucet can fund an address → run
-`integration.test.mjs` → always tear down). `just dev` is only for interactive
+`integration.test.mjs`, then the off-chain and Porcini tests → always tear down). `just dev` is only for interactive
 work where you want a devnet to stay up.
 
 > **Every `yaci-devkit` command first kills the devnet that is running**, even
@@ -78,10 +78,11 @@ INDEXER_PORT=8080
 YACI_ADMIN_URL=http://localhost:10000
 ```
 
-Off-chain components read `INDEXER_URL` and, when it is set, talk to this local
-devnet (MeshJS uses its `YaciProvider`); when it is absent they fall back to a
-public provider (Demeter's Blockfrost-compatible API). Nothing about the off-chain code is
-Yaci-specific — it just reacts to the presence of `INDEXER_URL`. This is the
+The other components read `INDEXER_URL` and, when it is set, talk to this local
+devnet with Evolution SDK's Blockfrost provider, with the genesis from `YACI_ADMIN_URL`
+and a few fixes for Yaci Store's answers (`off-chain/src/node.ts`). When it is blank they
+use a public network: off-chain and Porcini through Blockfrost (`BLOCKFROST_PROJECT_ID`) or
+Demeter (`DEMETER_API_KEY`), and the web app through Blockfrost or Koios. This is the
 interface contract's connection seam, owned by whichever component provisions a
 local endpoint.
 
@@ -106,11 +107,11 @@ devnet:default> topup addr_test1... 1000
 ```
 
 or fund programmatically from off-chain via the admin API at `YACI_ADMIN_URL`
-(MeshJS: `await provider.addressTopup(address, lovelace)`).
+(`topupOnDevnet(provider, address, ada)` in `off-chain/src/node.ts`; the amount is in ADA).
 
 ## Extending the test
 
 `integration.test.mjs` is dependency-free (Node's built-in `fetch`). It checks
-that the devnet serves protocol parameters and that the on-chain blueprint (if
+that the indexer serves the latest block and that the on-chain blueprint (if
 built) loads. Grow it into real deploy/spend round-trips as your protocol takes
 shape — add a `package.json` and a richer test runner if you outgrow plain Node.

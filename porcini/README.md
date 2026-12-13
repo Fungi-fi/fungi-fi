@@ -1,6 +1,6 @@
 # Porcini
 
-Porcini indexes the Minswap DEX V2 liquidity pools, on the local devnet or on preprod. Every `POLL_INTERVAL` (default 5 minutes) it reads the pools through the Evolution SDK, decodes their datums, stores the snapshot in SQLite, and serves the data over HTTP.
+Porcini indexes the Minswap DEX V2 liquidity pools, on the local devnet or on preprod. Every `POLL_INTERVAL` (5 minutes by default, 1 minute with `just dev`) it reads the pools through the Evolution SDK, decodes their datums, stores the snapshot in SQLite, and serves the data over HTTP. From that, it [decides](#decisions) what the vault's manager should do next.
 
 It reads the deployment described in [`../spec/minswap-deployment.md`](../spec/minswap-deployment.md).
 
@@ -20,7 +20,7 @@ just -f porcini/Justfile dev                 # waits for the devnet, then starts
 
 Without a running devnet or a deployment, runs are recorded as `skipped` with the reason. Porcini re-reads `.env` and the deployment on every run, so it picks them up when they appear and needs no restart.
 
-`just minswap all` creates the devnet's 11 pools ([`../spec/devnet-pools.md`](../spec/devnet-pools.md)), so `/pools` fills on the first poll after it. Yields stay at zero until something trades: run `just -f off-chain/Justfile minswap-simulate start` ([`../spec/devnet-simulation.md`](../spec/devnet-simulation.md)).
+`just minswap all` creates the devnet's 16 pools ([`../spec/devnet-pools.md`](../spec/devnet-pools.md)), so `/pools` fills on the first poll after it. Yields stay at zero until something trades: run `just -f off-chain/Justfile minswap-simulate start` ([`../spec/devnet-simulation.md`](../spec/devnet-simulation.md)).
 
 ### On preprod
 
@@ -35,7 +35,7 @@ just -f porcini/Justfile report-preprod vault  # the vault, the decision, and wh
 - **The pace is normal**, also with `just report`: it invests after an hour of history. Set `PACE` to change it.
 - **Only larger pools are stored:** ADA pools with at least 10,000 ADA a side (`MIN_POOL_ADA`), which is half of what the strategy needs. On 2026-12-13 that was 33 of 493. Storing them all takes about 150 MB a day.
 - **It has its own database**, `porcini-preprod.sqlite`.
-- **It uses Minswap's own deployment**, from `vendor/minswap-dex-v2/deployed/preprod/script.json`, and the vault of `off-chain/minswap/deployed/preprod/vault.json`.
+- **It uses Minswap's own deployment**, from `vendor/minswap-dex-v2/deployed/preprod/script.json`, and the vault of `off-chain/minswap/deployed/preprod/vault.json`. Neither comes with a clone: the project's [README](../README.md) says how to get [the first](../README.md#2-get-the-code-once) and [the second](../README.md#run-the-web-app-on-preprod).
 - **Requests:** about 15 for each poll, and 6 for each `/vault` or `/vault/decision`, which read only the vault's own pools.
 - One port serves one network. The keeper and the web app check the `network` in the answers, and don't use a Porcini that is on another one.
 
@@ -93,7 +93,7 @@ Each pool includes:
 - **`src/pools.ts`**: fetches the UTxOs at each pool address and keeps those holding the pool NFT. It then decodes the inline `PoolDatum` (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`) and derives the pool ID with Minswap's `compute_lp_asset_name` (`utils.ak`; the test uses Minswap's own vector). It uses `getUtxos` plus a local filter, not `getUtxosWithUnit`, because the SDK treats a 404 there as "no UTxOs". On preprod, decisions do use it, to read only the vault's pools.
 - **`src/poller.ts`**: runs once immediately, then `POLL_INTERVAL` after each run finishes. Runs never overlap.
 - **`src/snapshot.ts`**: one run. It records `ok`, `error` or `skipped`, and rebuilds the client after a failure or a connection change, because the devnet's slot config changes when it restarts.
-- **`src/db.ts`**: `node:sqlite` (Node 22.5+), with tables `snapshots` and `pool_states`. Big integers are stored as TEXT. Node prints an `ExperimentalWarning` for `node:sqlite`; it's harmless.
+- **`src/db.ts`**: `node:sqlite` (Node 22.13+, the first that has it without a flag), with tables `snapshots` and `pool_states`. Big integers are stored as TEXT. Node prints an `ExperimentalWarning` for `node:sqlite`; it's harmless.
 - **`src/server.ts`**: `node:http` with a small route table.
 
 ## Decisions
@@ -107,7 +107,7 @@ curl localhost:3000/vault/decision           # the same, from the server
 
 This needs a vault (`just -f off-chain/Justfile vault setup`). With a vault that was made before Porcini could read it, run `just -f off-chain/Justfile vault status` once. The server logs the decision after each poll, when it changes.
 
-To carry the decisions out, run `just -f off-chain/Justfile vault keeper` next to the server. It asks before each transaction ([`../spec/vault.md`](../spec/vault.md#the-keeper)).
+To carry the decisions out, run `just -f off-chain/Justfile vault keeper` next to the server. It asks before each transaction, unless it runs with `--yes`, on the devnet only ([`../spec/vault.md`](../spec/vault.md#the-keeper)).
 
 | Module | Does |
 |---|---|
@@ -138,4 +138,6 @@ To carry the decisions out, run `just -f off-chain/Justfile vault keeper` next t
 
 The same reports print as plain text without the server: `just -f porcini/Justfile report pools | backtest … | position …` (`src/report-cli.ts`).
 
-Amounts are lovelace or base units, returned as strings. A yield needs at least two snapshots in the window, and a pool must have an hour of history before the strategy uses it. To try this on the devnet, run the trading simulator (`just -f off-chain/Justfile minswap-simulate start`) with `POLL_INTERVAL=30s`.
+Amounts are lovelace or base units, returned as strings. A yield needs at least two snapshots in the window, and a pool must have an hour of history before the strategy uses it, or 3 minutes at the fast pace of `just dev`. To try this on the devnet, run the trading simulator as well (`just -f off-chain/Justfile minswap-simulate start`).
+
+`window` and `exitWindow` are those of the [pace](../spec/porcini.md#pace) by default: the routes above show the normal ones.

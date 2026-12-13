@@ -167,9 +167,9 @@ pool creator: if another creation spends the chosen element first, rebuild.
 
 | Command | Does |
 |---|---|
-| `create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--submit]` | Builds the transaction and prints the plan. Submits on the devnet; on preprod and mainnet only with `--submit` |
+| `create <assetA> <amountA> <assetB> <amountB> [--fee N] [--account N] [--script] [--dry-run] [--submit]` | Builds the transaction and prints the plan. Submits on the devnet; on preprod and mainnet only with `--submit` |
 | `pools` | Lists the deployment's pools |
-| `mint-token <name> <quantity>` | Devnet only: mints a one-off test token under a policy signed by the wallet, to pair with ADA. Not part of Minswap. The devnet's standing test tokens are the ten in [`devnet-tokens.md`](devnet-tokens.md), held by account 3 |
+| `mint-token <name> <quantity>` | Devnet only: mints a one-off test token under a policy signed by the wallet, to pair with ADA. Not part of Minswap. The devnet's standing test tokens are the eleven in [`devnet-tokens.md`](devnet-tokens.md), held by account 3 |
 
 Assets are `ada` or `<policyId>.<tokenNameHex>`; amounts are in the smallest
 unit (lovelace for ADA). `--fee` defaults to 30 (0.3%). The network is the
@@ -183,15 +183,15 @@ a mainnet one, follow creation with
 
 ## Not yet verified on chain
 
-- No create-pool transaction has been submitted on any network yet. The
-  checks so far are offline: the arithmetic against Minswap's Aiken test
-  vectors, the data encodings, the deployment and reference scripts against
-  Minswap's published files.
+- No create-pool transaction has been submitted on preprod or mainnet. On the
+  devnet, this transaction made the 16 starting pools
+  ([`devnet-pools.md`](devnet-pools.md)), so its script data hash and the 4.5 ADA
+  of the pool output are accepted there. The rest is checked offline: the
+  arithmetic against Minswap's Aiken test vectors, the data encodings, the
+  deployment and reference scripts against Minswap's published files.
 - Whether the devnet indexer (Yaci Store) answers credential queries; if not,
   the enterprise-address query covers the devnet, where `deploy.ts` puts the
   factory.
-- The same Plutus V2 script-data-hash risk as the deployment init transaction
-  (see `minswap-deployment.md`) applies to the devnet run.
 - 4.5 ADA must cover the pool output's min-UTxO. It does under mainnet's
   `coinsPerUTxOByte`; a devnet with a higher value would reject the output,
   and the pool value can't be topped up because the validator fixes it.

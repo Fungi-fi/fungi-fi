@@ -38,6 +38,8 @@ fungi-fi/
 ├── frontend/                   # The web app — users deposit into / withdraw from the vault
 ├── blueprint/                  # CIP-57 Plutus blueprint (plutus.json lands here after on-chain build)
 ├── spec/                       # Protocol specification (plain Markdown, not executed)
+├── docs/                       # How it makes money, a guide to trying it out, and a glossary
+├── vendor/minswap-dex-v2/      # Minswap's contracts, cloned separately at c3293ad (README.md)
 └── README.md
 ```
 
@@ -67,7 +69,7 @@ Smart-contract / validator logic. Its `build` is the **producer** of `blueprint/
 
 ### Off-chain — Evolution SDK (`off-chain/`, TypeScript)
 
-Transaction building & submission. It **consumes** `blueprint/plutus.json` and reads `.env` for its chain connection (falling back to a public provider when the local vars are blank). Official docs: https://github.com/IntersectMBO/evolution-sdk
+Transaction building & submission. It **consumes** `blueprint/plutus.json` and reads `.env` for its chain connection (falling back to a public provider when the local vars are blank). `minswap/` has the Minswap tools and `vault/` the vault's transactions, its CLI and the keeper (`just vault …`, on the devnet and preprod; `spec/vault.md`). Official docs: https://github.com/IntersectMBO/evolution-sdk
 
 ### Devnet — Yaci DevKit (`devnet/`, TypeScript)
 
@@ -75,7 +77,7 @@ A local throwaway chain for development and integration tests. Its `dev` is a **
 
 ### Pool indexer — Porcini (`porcini/`, TypeScript)
 
-Polls Minswap V2's pools, on the devnet or on preprod (its `preprod` target, with a key in `porcini/.env`), every `POLL_INTERVAL` (default 5m; 1m with its `dev`, which decides at the fast pace for tests), stores the snapshots in SQLite and serves them over HTTP. It also reads the vault and decides what its manager should do next (`spec/porcini.md`), but never signs or submits: `just vault keeper` in `off-chain/` reads `/vault/decision` over HTTP (`PORCINI_URL`, default `http://127.0.0.1:3000`), and asks before each transaction. It's a **consumer** that reads three files and imports no code: the shared `.env` (re-read on every poll), and from `off-chain/minswap/deployed/devnet/`, `script.json`, which `just -f off-chain/Justfile minswap all` writes, and `vault.json`, which `just vault setup` writes. All may be absent: without the first two, runs are recorded as `skipped`; without the last, there is no decision. On preprod it reads Minswap's `vendor/minswap-dex-v2/deployed/preprod/script.json` and our `off-chain/minswap/deployed/preprod/vault.json` instead. Its `dev` waits for the devnet before it starts; `devnet/scripts/devnet-test.sh` runs its integration test against the ephemeral devnet. The pool datum layout is Minswap's (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`); keep `src/pools.ts` in step with it. The vault's maths and datums are ported from `off-chain/vault/`: keep `src/vault.ts` and `src/vault-state.ts` in step with them. See `porcini/README.md`.
+Polls Minswap V2's pools, on the devnet or on preprod (its `preprod` target, with a key in `porcini/.env`), every `POLL_INTERVAL` (default 5m; 1m with its `dev`, which decides at the fast pace for tests; on preprod only the ADA pools with 10,000 ADA a side or more), stores the snapshots in SQLite and serves them over HTTP. It also reads the vault and decides what its manager should do next (`spec/porcini.md`), but never signs or submits: `just vault keeper` in `off-chain/` reads `/vault/decision` over HTTP (`PORCINI_URL`, default `http://127.0.0.1:3000`), and asks before each transaction (`--yes` doesn't, and is refused off the devnet). It's a **consumer** that reads three files and imports no code: the shared `.env` (re-read on every poll), and from `off-chain/minswap/deployed/devnet/`, `script.json`, which `just -f off-chain/Justfile minswap all` writes, and `vault.json`, which `just vault setup` writes. All may be absent: without the first two, runs are recorded as `skipped`; without the last, there is no decision. On preprod it reads Minswap's `vendor/minswap-dex-v2/deployed/preprod/script.json` and our `off-chain/minswap/deployed/preprod/vault.json` instead. Its `dev` waits for the devnet before it starts; `devnet/scripts/devnet-test.sh` runs its integration test against the ephemeral devnet. The pool datum layout is Minswap's (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`); keep `src/pools.ts` in step with it. The vault's maths and datums are ported from `off-chain/vault/`: keep `src/vault.ts` and `src/vault-state.ts` in step with them. See `porcini/README.md`.
 
 ### Frontend — FungiFi web app (`frontend/`, Next.js + TypeScript)
 
@@ -83,7 +85,7 @@ The users' side of the vault (`spec/vault.md`): place a deposit or withdrawal or
 
 ### Infrastructure — `infra/` (via cardano-up)
 
-Provisions the selected services and publishes their connection details to `.env`:
+Provisions the selected services and publishes their connection details to `.env`. **No component can use them yet:** it writes Kupo's address as `INDEXER_URL`, which the others take for the devnet's Blockfrost-compatible API (`infra/README.md`).
 
 - **Cardano Node** — https://github.com/IntersectMBO/cardano-node
 - **Kupo** — https://github.com/CardanoSolutions/kupo
@@ -97,7 +99,9 @@ Requires Docker. See `infra/README.md` for the `just` targets.
 
 ## The worked example
 
-Every generated project ships the **same** worked example — a **gift card**: a one-shot minting policy that mints a unique token gated by a specific UTxO, plus a `redeem` validator that releases a locked gift when the token is burned. On- and off-chain sides share the same parameter ABI through the blueprint, which is why the project builds and its tests pass out of the box. Use it as the template for real logic; replace it, don't accrete around it. Its human-readable specification, when present, is under [`spec/`](spec/).
+The protocol is the vault (`spec/vault.md`): one vault on each network, with one strategy. Three vaults with a strategy each are planned for when mainnet gets close, and not built (`spec/vault.md`, "More than one vault"). The example that the project was generated with is still there as well.
+
+Every generated project ships the **same** worked example — a **gift card**: a one-shot minting policy that mints a unique token gated by a specific UTxO, plus a `redeem` validator that releases a locked gift when the token is burned. On- and off-chain sides share the same parameter ABI through the blueprint, which is why the project builds and its tests pass out of the box. Don't build on it: new logic belongs with the vault. Its human-readable specification, when present, is under [`spec/`](spec/).
 
 ## Cardano knowledge: use cardano-dev-skills
 

@@ -119,7 +119,7 @@ than `amount_in` plus the fee, since no output could match.
 ## CLI
 
 ```
-just -f off-chain/Justfile minswap-swap <assetIn> <amountIn> <assetOut> [--slippage 1] [--killable] [--max-batcher-fee L] [--output-ada L] [--account N] [--submit]
+just -f off-chain/Justfile minswap-swap <assetIn> <amountIn> <assetOut> [--slippage 1] [--killable] [--expires-in MIN [--max-tip L]] [--max-batcher-fee L] [--output-ada L] [--account N | --script] [--dry-run] [--submit]
 just -f off-chain/Justfile minswap-liquidity batch <assetX> <assetY> [<txHash#index>…]   (devnet batcher: account 1)
 just -f off-chain/Justfile minswap-liquidity orders | cancel <txHash#index>…
 ```
@@ -136,13 +136,12 @@ with `validate_swap_exact_in` and `calculate_amount_out`.
 
 ## Not yet verified on chain
 
-- No swap order or a batch filling one has been submitted on any network.
-  The checks are offline: `math.ak`'s vectors, independently worked swap
+- No swap order of ours is recorded on preprod or mainnet. On the devnet, the
+  [simulator](devnet-simulation.md)'s are placed and filled. The rest is checked
+  offline: `math.ak`'s vectors, independently worked swap
   outputs, order → batch round trips (both directions, fee sharing, swap-all,
   killed, swap + deposit in one batch) whose resulting pool still reads as
   valid, and the step's encoding.
-- The batch-level risks in `minswap-liquidity.md` (0-ADA withdrawal, Plutus V2
-  script data hash, devnet slot clock) apply unchanged.
 - The batcher fee (2 ADA, the full maximum) and the absence of dynamic fees
   were observed on mainnet on 2026-12-11 ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).
   Re-run `just minswap-calibrate mainnet` before relying on them.

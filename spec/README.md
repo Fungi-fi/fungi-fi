@@ -22,9 +22,10 @@ against: if the code and the spec disagree, one of them is wrong.
 ## Documents
 
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
-  generated project. Replace it with your own protocol's spec.
+  generated project. The project's own protocol is the vault.
 - [`vault.md`](vault.md): the vault that users deposit into, its validators and
-  transactions, and the Minswap orders that it can send.
+  transactions, and the Minswap orders that it can send. Also what is
+  [planned](vault.md#more-than-one-vault): three vaults, each with its own strategy.
 - [`minswap-deployment.md`](minswap-deployment.md): deploying Minswap's DEX V2
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
 - [`devnet-tokens.md`](devnet-tokens.md): the test tokens fungi-fi mints
@@ -37,7 +38,7 @@ against: if the code and the spec disagree, one of them is wrong.
   the trader wallets, and the transaction that hands the traders a random
   share of the test tokens, drawn afresh for each devnet.
 - [`devnet-simulation.md`](devnet-simulation.md): simulated trading on one
-  devnet pool: random traders swap, chaining orders, and the devnet batcher
+  or more devnet pools: random traders swap, chaining orders, and the devnet batcher
   fills them; a bounded run and a background service.
 - [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
   liquidity pool from any wallet, on the devnet, preprod or mainnet.
@@ -50,8 +51,8 @@ against: if the code and the spec disagree, one of them is wrong.
 - [`minswap-order-expiry.md`](minswap-order-expiry.md): the optional order
   expiry, and returning expired orders (`CancelExpiredOrderByAnyone`).
 - [`minswap-script-owner.md`](minswap-script-owner.md): the same Minswap
-  transactions with a script (fungi-fi's always-succeeding `txValidator`, a
-  stand-in for the vault) owning the funds: receiver datums, the datum store,
+  transactions with a script (fungi-fi's always-succeeding `txValidator`, from
+  before the vault) owning the funds: receiver datums, the datum store,
   and what a batcher and canceller must attach.
 - [`minswap-lp-fees.md`](minswap-lp-fees.md): how liquidity providers earn
   (trading fee, protocol fee sharing, dynamic fee), how fungi-fi measures the

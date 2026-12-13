@@ -1,19 +1,30 @@
 # Testing the vault on preprod
 
-Research and plan, 2026-12-13. Nothing here has been built or submitted yet. The vault
-itself is specified in [`spec/vault.md`](../spec/vault.md).
+Research and plan, written on 2026-12-13 before anything ran there. **The vault has since been
+set up on preprod**, so the plan below is partly done. The vault itself is specified in
+[`spec/vault.md`](../spec/vault.md), and how it runs there in its part
+[On preprod](../spec/vault.md#on-preprod).
+
+## Status
+
+| | |
+|---|---|
+| **Done** | The [needed changes](#needed), and the setup, with one pool, ADA/tUSDM. User deposits, withdrawals and cancels. By `vault.json`'s record: 10 `settle`, each with one user's order, and one change of the params |
+| **Still open** | Every order to Minswap: none is recorded from the vault on preprod. So a zap-out that pays a script, and several orders in one transaction, are still unproven. Also `exit` without the manager, the days of running it unattended, and [`--min`](#useful) |
+
+The rest is as it was written, except for the list of changes, which says what was done.
 
 ## Summary
 
-- The vault can be tested on preprod, and should work there after a few off-chain
-  changes. The contracts don't need to change.
+- The vault can be tested on preprod, after a few off-chain changes (made since). The
+  contracts don't need to change.
 - The main question was whether Minswap's own batchers fill orders that pay a script
   without a datum. **They do**: 415 such orders, cancellable by a withdraw script like
   ours, were filled on preprod.
 - Still unproven: a zap-out that pays a script, and several orders sent in one
   transaction.
-- One bug would make about a third of the vault's transactions fail on preprod: their
-  validity range starts too close to the present.
+- One bug would have made about a third of the vault's transactions fail on preprod: their
+  validity range started too close to the present (fixed since).
 
 ## What the chain shows
 
@@ -88,31 +99,31 @@ The first two leave plenty of room under the vault's `max_slippage` of 1%.
 
 ### Needed
 
-1. **Start validity ranges earlier.** `batchValidity` (`minswap/txs.ts:1006`) starts them
-   20 s before now, and the vault's `actionValidity` (`vault/txs.ts:151`) uses it. A node
-   should refuse a transaction that starts after the slot following its latest block, so
+All done.
+
+1. **Start validity ranges earlier.** `batchValidity` (`minswap/txs.ts`) starts them
+   20 s before now, and the vault's `actionValidity` (`vault/txs.ts`) used that as it was. A
+   node should refuse a transaction that starts after the slot following its latest block, so
    this would fail whenever the last block is more than about 20 s old. The devnet has a
-   block every second, so it never showed. Start from the latest block's time instead.
+   block every second, so it never showed. `actionValidity` now starts at the latest block's
+   time when that is earlier.
    This comes from how the node is known to work and from the gaps above; I haven't seen
    it fail.
-   - Change `actionValidity` rather than `batchValidity`, so that our devnet batcher
-     keeps Minswap's ranges.
-   - Keep the range within `max_range_width` (10 minutes). Its start is also the "now"
+   - `batchValidity` is unchanged, so that our devnet batcher keeps Minswap's ranges.
+   - The range stays within `max_range_width` (10 minutes). Its start is also the "now"
      that the contracts use for the age of prices and `last_activity`.
-2. **Wait longer for confirmations.** `vault/cli.ts:172` gives up after 120 s, and one gap
-   was 133 s. Use 300 s and poll every 2 s, as `minswap/liquidity-orders.ts:289` does.
-   `awaitIndexer`, which stops after 30 s, should be checked too.
-3. **Let the vault's CLI run on preprod.** Four things tie it to the devnet:
-   - the network check (`vault/cli.ts:133`): allow preprod, keep refusing mainnet, and
-     require `--submit` there like the other commands;
-   - the state file (`vault/cli.ts:57`): use `minswap/deployed/preprod/vault.json`, and
-     check that it's gitignored, so that the devnet's vault is left alone;
-   - token names (`tokenOf`): accept `<policyId>.<nameHex>`, not only `TKN0`;
-   - the faucet (`topUp`): print the address and what is missing.
-4. **Replace `vault batch` on preprod** with a command that waits until Minswap has filled
-   the orders. Only Minswap's batchers can fill them there, and `vault flow` depends on
-   `batch` too.
-5. **Use a new recovery phrase.** `.env.local` holds a public test phrase, so anyone could
+2. **Wait longer for confirmations.** `vault/cli.ts` gave up after 120 s, and one gap
+   was 133 s. On a public network it now waits up to 10 minutes, and looks every 5 s.
+3. **Let the vault's CLI run on preprod.** Four things tied it to the devnet:
+   - the network check: it allows preprod, refuses mainnet, and needs `--submit` there, except
+     for the keeper, which asks;
+   - the state file: `minswap/deployed/preprod/vault.json`, which is gitignored, so the
+     devnet's vault is left alone;
+   - token names: `<policyId>.<nameHex>` there, and `TKN0` on the devnet;
+   - the faucet: it prints the address and what is missing.
+4. **`vault batch` on preprod** waits until Minswap has filled the orders. Only Minswap's
+   batchers can fill them there. `vault flow` and `vault scenario` are refused.
+5. **Use a new recovery phrase.** The devnet's is a public test phrase, so anyone could
    take the manager's and admin's tokens.
 
 ### Useful
@@ -133,7 +144,7 @@ use `OAMSpendScript`, and not the vault's `OAMWithdrawScript`.
 
 ```bash
 export INDEXER_URL= CARDANO_NETWORK=preprod   # an empty INDEXER_URL skips the devnet
-export DEMETER_API_KEY=… MNEMONIC="…"         # the new phrase
+export DEMETER_API_KEY=… MNEMONIC="…"         # the new phrase. Or BLOCKFROST_PROJECT_ID, until 2026-12-30
 T=11c93226aabf1e9157620857d9ac013ba111680bd837f62a7ca90214.0014df10745553444d
 
 just minswap-script-wallet fund ada 60000000 --submit
@@ -154,11 +165,11 @@ without a datum.
 **If zap-outs aren't filled:** the vault can withdraw and then swap instead. Both are
 proven above, and it costs about 2.9 Ada more and one more round.
 
-### 2. Make the changes above
+### 2. Make the changes above (done)
 
 **Pass:** the emulator tests and `just vault flow` on the devnet still pass.
 
-### 3. Set up the vault
+### 3. Set up the vault (done, on ADA/tUSDM only)
 
 1,000 tAda, on ADA/tUSDM and ADA/USDM. `setup` asks for 300 Ada more, for the reference
 scripts, deposits and fees.
@@ -175,7 +186,7 @@ scripts, deposits and fees.
 | An order that can't be filled, then cancel | everything comes back except fees |
 | The same with `killable` | if Minswap refunds it, the vault can collect. If it doesn't, cancel it and note that |
 | User deposit, withdrawal and cancel | shares and payouts match the NAV |
-| No manager for 15 minutes | account 5 collects, and `exit` pays its exact share |
+| No manager for 15 minutes (first `just vault params --escape-minutes 15`: the default on preprod is a year) | account 5 collects, and `exit` pays its exact share |
 
 ### 5. Leave it running
 
@@ -196,14 +207,11 @@ expire after 60 minutes.
 
 ## Needed to start
 
-- [ ] A Demeter API key for preprod
+For a vault of your own:
+
+- [ ] A Demeter or Blockfrost API key for preprod
 - [ ] A new recovery phrase, kept in the shell or a gitignored file
 - [ ] About 2,000 tAda in account 4 and 500 in account 5, from the
       [faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). It reportedly gives
       10,000 a day; I didn't confirm that
-- [ ] The policy id of USDM on preprod
-
-## Afterwards
-
-Update the open point "Mainnet batchers" in `spec/vault.md`: it says that a test on
-preprod is needed, and the evidence above already answers part of it.
+- [ ] The policy id of USDM on preprod, to use that pool

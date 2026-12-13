@@ -17,8 +17,9 @@ stands in for a mainnet token in the devnet's starting pools
 asset unit is therefore its policy id alone, as for many mainnet tokens.
 
 The tokens are minted once per chain, by the deployment, to one wallet, the
-**liquidity provider**. That wallet creates the devnet's pools and hands
-tokens to trader wallets when a simulation starts. Nothing about the tokens
+**liquidity provider**. That wallet creates the devnet's pools and, once per chain,
+hands tokens to the trader wallets (`just minswap-traders distribute`), before any
+simulation. Nothing about the tokens
 changes how Minswap behaves: to the DEX they are ordinary native assets.
 
 ## Actors

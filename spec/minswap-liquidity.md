@@ -77,15 +77,15 @@ expiry_setting_opt]` (`types.ak`). What fungi-fi writes:
 | canceller | `OAMSignature(wallet payment key hash)` (Constr 0) |
 | refund_receiver, success_receiver | the wallet's own address (payment and stake credential) |
 | refund/success_receiver_datum | `EODNoDatum` (Constr 0) |
+| lp_asset | the pool's LP asset |
+| step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below; `SwapExactIn` (Constr 0) in `minswap-swap.md`; `ZapOut` (Constr 6) in `minswap-zap-out.md` |
+| max_batcher_fee | `--max-batcher-fee`, default 2 ADA |
+| expiry_setting_opt | `None` (Constr 1): no expiry; with `--expires-in`, `Some((time, max_tip))` = `Constr 0 [[time, max_tip]]` (`minswap-order-expiry.md`) |
 
 With `--script`, the owner is a script instead: canceller
 `OAMSpendScript`, receivers the script's address with a chosen receiver
 datum, and funds from the script's UTxOs
 ([`minswap-script-owner.md`](minswap-script-owner.md)).
-| lp_asset | the pool's LP asset |
-| step | `Deposit` (Constr 4) or `Withdraw` (Constr 5), below; `SwapExactIn` (Constr 0) in `minswap-swap.md`; `ZapOut` (Constr 6) in `minswap-zap-out.md` |
-| max_batcher_fee | `--max-batcher-fee`, default 2 ADA |
-| expiry_setting_opt | `None` (Constr 1): no expiry; with `--expires-in`, `Some((time, max_tip))` = `Constr 0 [[time, max_tip]]` (`minswap-order-expiry.md`) |
 
 ```
 Deposit  = Constr 4 [DAOSpecificAmount = Constr 0 [amount_a, amount_b], minimum_lp, killable]
@@ -202,8 +202,8 @@ Rules the builder meets:
   or back to it (cancel).
 - What one LP token is worth never drops because of a batch: deposits mint
   LP rounded down, withdrawals pay out rounded down.
-- LP in the pool + circulating LP = `MAX_INT64` + 10 burned at creation;
-  batches never mint or burn.
+- LP in the pool + circulating LP = `MAX_INT64`. The 10 locked at creation stay
+  in the pool. Batches never mint or burn.
 
 ## CLI
 
@@ -246,15 +246,13 @@ The code is what runs on chain, so this spec follows it:
 
 ## Not yet verified on chain
 
-- No order, cancel or batch transaction has been submitted on any network.
-  The checks so far are offline: the arithmetic against Minswap's test
+- No order, cancel or batch of ours is recorded on preprod or mainnet. On the
+  devnet, the simulator's and the vault's orders have been filled in batches, and
+  the vault has cancelled its own. So the batch's 0-ADA withdrawal, its script
+  data hash and its validity range are accepted there. The rest is checked
+  offline: the arithmetic against Minswap's test
   vectors, order → batch round trips that the resulting pool still reads as
   valid, and the data encodings.
-- Whether the SDK's script evaluation and the devnet accept the batch's
-  0-ADA withdrawal from the pool-batching reward address (registered by
-  `deploy.ts stake`), and the same Plutus V2 script-data-hash risk as the
-  deployment's init transaction.
-- The validity range assumes the devnet's slot clock tracks wall time.
 - `max_batcher_fee` 2 ADA and `output_ada` 2 ADA come from Minswap's sample
   batcher. On 2026-12-11 every sampled mainnet order set a 2 ADA maximum and
   Minswap's batcher took all of it ([`minswap-lp-fees.md`](minswap-lp-fees.md#calibration-what-mainnet-does)).

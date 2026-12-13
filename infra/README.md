@@ -3,7 +3,8 @@
 This component provisions a local Cardano infrastructure stack using
 [`cardano-up`](https://github.com/blinklabs-io/cardano-up). The providers you
 selected are managed together as a single cardano-up **context** named
-`fungi-fi` (network: `preview`):
+`fungi-fi` (network: `CARDANO_NETWORK` in `../.env`, which is `preview`; to change it
+later, run `teardown` first):
 
 - **Cardano Node** — cardano-up package `cardano-node`
 - **Kupo** — cardano-up package `kupo`
@@ -25,8 +26,13 @@ just -f infra/Justfile teardown # remove the stack and its chain data
 `dev` creates/uses the `fungi-fi` context, installs the
 providers (cardano-up resolves dependencies such as `cardano-node`
 automatically), brings the Docker services up, and writes the connection
-details into the project's `../.env`. Off-chain components read those values
-(`INDEXER_URL`, `OGMIOS_URL`, `NODE_SOCKET_PATH`, …) and connect automatically.
+details into the project's `../.env` (`INDEXER_URL`, `OGMIOS_URL`, `NODE_SOCKET_PATH`).
+
+> **No component works with this stack yet.** It sets `INDEXER_URL` to Kupo's address, and
+> the off-chain code, Porcini and the web app all take an `INDEXER_URL` for the Yaci devnet's
+> Blockfrost-compatible API, which Kupo doesn't have. Nothing reads `OGMIOS_URL` or
+> `NODE_SOCKET_PATH`. Blank `INDEXER_URL` again before you use the other components: `clean`
+> and `teardown` leave it as it is.
 
 The `-c/--context` flag scopes every command to this project's stack, so it
 never disturbs your global active cardano-up context or other projects.

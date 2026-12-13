@@ -85,8 +85,8 @@ The batcher's loop:
 
 - **One batcher for all pools:** it's one wallet, so the pools get their batches one after
   the other, in one process. A failure on one pool doesn't keep the others waiting.
-- **Which orders it sees:** every live order for its pools under the order
-  script's payment credential, in reference order (`batch` in
+- **Which orders it sees:** every live swap, deposit, withdraw and zap-out order for its
+  pools under the order script's payment credential, in reference order (`batch` in
   `minswap-liquidity.md`). This includes orders this run didn't place.
   - A mainnet batcher finds them through an indexer that answers queries by
     payment credential. The devnet's indexer answers that query with nothing,
@@ -105,8 +105,8 @@ The batcher's loop:
     of the run's real pending swaps all built on the devnet: 40 orders came to
     6,556 bytes and a 2.04 ADA fee. The limit isn't the cause of a smaller
     batch.
-- **When a batch won't build:** the cap is halved for the rest of the run. One
-  order alone that fails to build counts as a failure.
+- **When a batch won't build:** for the rest of the run, the cap is half the size of
+  that batch. It counts as a failure, as does one order alone that won't build.
 - **The batch itself:** `buildBatchTx` with the devnet's horizon-capped
   validity range, `vol_fees` None, and each order's full max batcher fee.
 
@@ -141,8 +141,9 @@ All records are under `off-chain/minswap/deployed/devnet/simulator/`, so a wiped
 | `service.json` | The service's pid, start time and arguments |
 | `service.log` | The service's output, appended across runs |
 
-With several pools, each event has its `token`, and the summary has the totals and then each
-pool's own (`pools` in `status.json`). The summary covers:
+`start`, `order`, `batch` and `stop` events name their `token`; `cancel` and `error` don't.
+With several pools, the summary has the totals and then each pool's own (`pools` in
+`status.json`). It covers:
 - orders placed, filled and cancelled;
 - buys and sells, and the volume in ADA;
 - batches, and orders per batch;
@@ -181,7 +182,7 @@ A foreground `run` refuses to start while the service runs, because both would b
 **Taken from mainnet** ([`minswap-lp-fees.md`](minswap-lp-fees.md), 46 sampled batches):
 - `vol_fees` None;
 - each order's full 2 ADA max batcher fee;
-- a single pool per batch.
+- a single pool per batch, as in 35 of the 46.
 
 Mainnet batches averaged about one order each, because mainnet traffic per
 pool is low compared with its 20 s blocks. Here the batch size follows the
@@ -190,7 +191,7 @@ rate: at 20 orders a minute with 2 s batches, a batch usually holds one or two.
 **Not calibrated:**
 - the size distribution of trades, the arrival rate and the slippage choices;
 - the anchor, a stand-in for arbitrage against outside markets;
-- multi-pool routing (about 40% of mainnet batches), and liquidity orders.
+- multi-pool routing (11 of the 46 mainnet batches), and liquidity orders.
 
 **Batches aren't chained.** Mainnet blocks are 20 s apart. Devnet blocks are 1 s apart, so a batcher that waits
 for each confirmation keeps the same order-to-fill delay, about one or two

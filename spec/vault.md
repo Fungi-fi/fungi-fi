@@ -6,12 +6,16 @@
 > as the owner of Minswap orders. Code: `on-chain/validators/enoki/`,
 > `on-chain/validators/one_shot_token.ak`, `on-chain/lib/enoki/`,
 > `on-chain/lib/minswap/types.ak`. Transactions: `off-chain/vault/`, for the
-> [devnet](#on-the-devnet).
+> [devnet](#on-the-devnet) and [preprod](#on-preprod).
 >
 > **Not audited, and not ready for mainnet.** See [Open points](#open-points).
 
 The validators are in `on-chain/validators/enoki/`. [Design decisions](#design-decisions)
 gives the reasons for their less obvious rules.
+
+There is **one vault on each network**, with one strategy, [Porcini](porcini.md)'s. Three
+vaults, each with its own strategy, are planned for when mainnet gets close:
+[More than one vault](#more-than-one-vault) says what that takes.
 
 ## Actors
 
@@ -53,6 +57,36 @@ address, so each has to be registered once. Actions have full control of the vau
 Datums are in `lib/enoki/v2/datums.ak`, and `PoolConfig` in `lib/enoki/v1/datums.ak`.
 Records are encoded as lists.
 
+### Params
+
+What `setup` starts a vault with (`off-chain/vault/config.ts`). The admin can change any of it.
+
+| Param | Value | Limits |
+|---|--:|---|
+| `perf_fee` | 10% | the part of the [earnings](#transactions) that goes to `treasury` |
+| `pools` | chosen at setup, 10 at most | the pools that the vault can use, each with its price feed |
+| `max_weight` of a pool | 50% of the NAV | adding liquidity to it |
+| `min_buffer` | 10% of the NAV | the Ada that must be left after adding liquidity |
+| `max_slippage` | 1% | each DEX order's minimum |
+| `max_oracle_dev` | 2% | how far a pool's price can be from the oracle's |
+| `max_dex_fee` | 4 Ada | each DEX order's overhead |
+| `oracle_max_age` | 60 minutes | the age of a price |
+| `max_range_width` | 10 minutes | the validity range of an action |
+| `escape_timeout` | 15 minutes on the devnet, a year on preprod | how long the manager can be away before anyone can act |
+| `paused` | no | deposits only |
+
+The limits that depend on the NAV use that of the latest `settle`. Porcini's own limits are
+[stricter](porcini.md#investing): 30% of the vault in a pool, for example.
+
+### Users' orders
+
+An order's datum is `[owner, payout, action, fee, min_out]`. Nothing checks it until it's
+filled. `settle` keeps `fee` for the manager, whatever it is, and the rest of the order goes
+back to `payout` with the result. Our tools (`just vault` and the web app) always use a
+`fee` of 1 Ada and a `min_out` of 1, and add 2 Ada that come back. So the NAV of the
+`settle` that fills an order is its price, and the user isn't protected from a bad one by
+`min_out`: until then, they can cancel.
+
 ## Minswap orders
 
 The adapter is `lib/enoki/v1/dex.ak`. It reads Minswap's own datums and **fails for
@@ -86,7 +120,7 @@ only one pool can exist for a pair. Reserves come from the datum, since the valu
 has the protocol's fees.
 
 Swapping Ada for a token, two-sided deposits, and creating pools aren't possible for
-the vault. Those flows stay on `txValidator`, as tools for the devnet.
+the vault. Those flows stay on `txValidator`, as tools for tests.
 
 ### Zapping out, or removing and swapping
 
@@ -193,7 +227,8 @@ the limits of a transaction is that of memory, always the higher one.
 
 `off-chain/vault/cli.ts`, as `just -f off-chain/Justfile vault …`. It needs Minswap and its pools
 ([`minswap-deployment.md`](minswap-deployment.md), [`devnet-pools.md`](devnet-pools.md)),
-`MNEMONIC`, and the blueprint. It refuses to run on any other network.
+`MNEMONIC`, and the blueprint. It also runs [on preprod](#on-preprod), and refuses any
+other network.
 
 ```bash
 just vault setup            # the vault, on ADA/TKN0 and ADA/TKN1, with 1,000 Ada
@@ -228,10 +263,10 @@ just vault exit all
   wallet's coin selection never sees them, so it can't spend them by accident.
 - **The oracle is account 4**, which publishes whatever it wants: by default, the spot
   price of the pools. A price is good for 60 minutes, and 2% away from the pool's.
-- `vault/config.ts` has the rest of the params. `escape_timeout` is 15 minutes on the
-  devnet. On preprod it's a year, so the keeper doesn't have to settle just to show that the
-  manager is there. Until then nobody can `exit` without the manager: to test that, lower it
-  with `just vault params --escape-minutes N`.
+- **`escape_timeout`** is 15 minutes, or 2 hours with `just -f devnet/Justfile full`. On
+  preprod it's a year, so the keeper doesn't have to settle just to show that the manager is
+  there. Until then nobody can `exit` without the manager: to test that, lower it with
+  `just vault params --escape-minutes N`.
 - `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from.
   After a reset of the devnet, `setup` makes a new vault. Its `onChain` has the addresses
   and tokens, for [Porcini](porcini.md#the-vault-vaultts-vault-statets), which reads the
@@ -245,6 +280,26 @@ just vault exit all
 - Other trades change the pool between building and submitting. If a transaction is
   refused for an input that is gone, run the command again, or stop `minswap-simulate`.
 
+### On preprod
+
+The same commands run on preprod, with `INDEXER_URL` blank and `CARDANO_NETWORK=preprod`, a
+key (`BLOCKFROST_PROJECT_ID` or `DEMETER_API_KEY`) and a `MNEMONIC` of its own: never the
+devnet's, which everyone knows. [`off-chain/preprod.md`](../off-chain/preprod.md) has what was
+found out about preprod beforehand. What differs:
+
+- **Nothing is sent without `--submit`**, except by the keeper, which asks each time.
+- **Pools are named by their token**, `<policyId>.<nameHex>`, and `setup` needs `--pools`.
+- **Minswap's own batchers fill the orders.** `batch` only waits for them.
+- **No `flow` or `scenario`**, which need our own batcher and traders, and no `keeper --yes`.
+  The keeper looks every 60 s instead of 15.
+- There's no faucet to call: the command says what the wallet misses.
+- `vault.json` is in `minswap/deployed/preprod/`. Like the devnet's it isn't in git, so a new
+  clone doesn't know the vault: the [README](../README.md#run-the-web-app-on-preprod) has what
+  to put there.
+
+The vault that runs there has one pool, ADA/tUSDM. Its scripts and tokens are in the
+[README](../README.md#deployed-on-preprod).
+
 ### The keeper
 
 `just vault keeper` does what [Porcini](porcini.md#decisions-decidets) decides, as the
@@ -253,7 +308,7 @@ runs with `--yes`, which agrees to everything ([below](#without-anyone-there)).
 
 ```bash
 just -f porcini/Justfile dev     # one terminal: what to do (on preprod: `preprod` instead of `dev`, and it needs an hour of history to invest)
-just vault keeper                # another: do it. [--porcini URL] [--every 15] [--yes]
+just vault keeper                # another: do it. [--porcini URL] [--every SECONDS] [--yes]
 just vault batch                 # a third, on the devnet: fill the orders, when it says `wait` (the trading simulator also does)
 ```
 
@@ -285,8 +340,8 @@ this machine only, and has to be on the same network: the keeper refuses another
 - **All the checks above stay**, and so do the vault's scripts: the order's minimum, the
   price limits, `isAsGood` when it's built again, 10 tries, and the pause after a failure.
 - **It has no limit of its own** on how often or how much it trades. If Porcini decides badly,
-  each trade can cost up to `max_slippage` and `max_dex_fee`, and nobody stops it. It's for
-  the devnet only, as is all of `just vault`. Anywhere else it needs such limits first.
+  each trade can cost up to `max_slippage` and `max_dex_fee`, and nobody stops it. So `--yes`
+  is refused anywhere but on the devnet. Elsewhere it needs such limits first.
 
 ### Scenarios
 
@@ -317,8 +372,8 @@ of the chain's time, most of it for `runaway` and `return`.
 
 `off-chain/vault/*.test.ts` run all of this on an emulator (`emulator.ts`): the SDK builds and signs
 as it does for the devnet, and `aiken tx simulate` runs the compiled scripts of the vault
-and of Minswap. They are skipped if `aiken`, the blueprint or Minswap's checkout is
-missing. The emulator doesn't check the fee, the collateral, the hash of the script data,
+and of Minswap. Those that need the emulator are skipped if `aiken`, the blueprint or
+Minswap's checkout is missing. The emulator doesn't check the fee, the collateral, the hash of the script data,
 or the order of redeemers: only a real node does.
 
 ## Invariants
@@ -343,12 +398,36 @@ or the order of redeemers: only a real node does.
 | The tip for expired orders counts as a fee | a high tip would leave the order pending forever |
 | `dex_owner`: refunds have no datum, and exactly the order's tokens | a datum hash would lock the refund. `rebalance` refuses tokens that it doesn't know, so adding one would block the vault until the admin intervenes. After `escape_timeout`, anyone could do either |
 
+## More than one vault
+
+**Planned, not built.** Three vaults, each with its own strategy, for when mainnet gets close.
+
+The contracts allow it as they are. All the scripts of a vault come from the UTxO that its
+setup spends, so each has its own params, tokens, shares, and addresses for funds and users'
+orders. `settle`, `rebalance` and `exit` refuse the inputs of another vault, so a transaction
+only ever serves one.
+
+Everything around them knows one vault on each network:
+
+| Where | What there is now |
+|---|---|
+| `just vault` | One `vault.json` for each network. `setup --new` makes another vault, and replaces the record of the one before |
+| Porcini | Reads that vault, and decides with one set of settings (`DEFAULT_SETTINGS` in `porcini/src/strategy.ts`, and the [pace](porcini.md#pace)) |
+| Keeper | Follows one Porcini, for that vault |
+| Web app | One card (`frontend/src/lib/vaults.ts`), and the same `vault.json` |
+
+A strategy would be Porcini's settings for a vault, and the vault's params, which limit them
+on chain. What the three strategies are isn't decided here yet.
+
 ## Open points
 
-- **The oracle is still a placeholder** (`lib/enoki/v1/oracle.ak`). On the devnet, fungi-fi
-  can publish prices in that format. Mainnet needs an actual provider, and a new adapter.
-- **Mainnet batchers** aren't known to fill orders that pay a script without a datum.
-  Minswap's contracts allow it. This needs a test on preprod.
+- **The oracle is still a placeholder** (`lib/enoki/v1/oracle.ak`). On the devnet and on
+  preprod, fungi-fi publishes prices in that format. Mainnet needs an actual provider, and a
+  new adapter.
+- **Mainnet batchers** aren't known to fill orders like the vault's, which pay a script
+  without a datum and have a script as the canceller. Minswap's contracts allow it, and its
+  batchers on preprod [do it](../off-chain/preprod.md#what-the-chain-shows). This needs one
+  small order on mainnet before a launch.
 - A malicious manager can slowly drain the vault, `max_dex_fee` and `max_slippage` at a
   time: the number of orders isn't limited.
 - **Paying withdrawals can leave the vault unable to sell.** `settle` pays until 5 Ada are
@@ -358,12 +437,15 @@ or the order of redeemers: only a real node does.
 - The cost of selling liquidity for a withdrawal is paid by those who stay: the withdrawal
   is paid at the NAV.
 - Removing a pool that the vault still holds blocks `settle`. Remove its liquidity first.
-- **Only run on the devnet.** On 2026-12-13, these passed there, with costs
+- **What has run on a real node.** On the devnet, these passed on 2026-12-13, with costs
   close to the [emulator's](#costs): setup, `just vault flow`, two pools at once, a change
   of the params, a user cancelling their own order, and recovery by a user without the
   manager, then `exit` for exactly their part (20% of the shares, 20% of each asset).
   Then `rebalance` got its new performance fee, and the vault was upgraded in place. It
   paid 0.478787 Ada on 5.16 Ada of earnings after a real rise of the price, and nothing
   on a sale with a loss.
-- On the devnet one key is the manager, the admin, the treasury and the oracle. With real
-  money they must be separate, and the admin a multisig.
+- **On preprod, the vault hasn't traded yet**, going by the transactions in its `vault.json`:
+  setup, 10 `settle` with a user's order each, and a change of the params, all on 2026-12-13.
+  Sending an order to Minswap's own batchers, and collecting it, is still to be tested.
+- On the devnet and on preprod, one key is the manager, the admin, the treasury and the
+  oracle. With real money they must be separate, and the admin a multisig.

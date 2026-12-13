@@ -4,8 +4,10 @@
 > local devnet. The contracts are Minswap's, unchanged, vendored at
 > `vendor/minswap-dex-v2` (commit `c3293ad`). This document covers only the
 > deployment transactions. Creating pools is in
-> [`minswap-create-pool.md`](minswap-create-pool.md); orders and batching will
-> get their own specs. Code: `off-chain/minswap/`.
+> [`minswap-create-pool.md`](minswap-create-pool.md), and orders and batching in
+> [`minswap-liquidity.md`](minswap-liquidity.md), [`minswap-swap.md`](minswap-swap.md),
+> [`minswap-zap-out.md`](minswap-zap-out.md) and
+> [`minswap-order-expiry.md`](minswap-order-expiry.md). Code: `off-chain/minswap/`.
 
 ## Overview
 
@@ -29,8 +31,9 @@ pools from it, copies of the largest mainnet pools, and has the admin give each
 its mainnet fees ([`devnet-pools.md`](devnet-pools.md)).
 
 Steps, in order: `wallets`, `params`, `init`, `refs`, `stake`, `tokens`,
-`pools`, `check`; `all` runs `params` to `check`. Each step skips work already recorded
-in `off-chain/minswap/deployed/devnet/`.
+`pools`, `check`; `all` runs `params` to `check`. `params` to `tokens` skip work already
+recorded in `off-chain/minswap/deployed/devnet/`, and `pools` what is already on chain.
+`wallets` asks the faucet again each time.
 
 ## Actors
 
@@ -214,9 +217,10 @@ Still open:
 
 - **`check` can't confirm stake registration on Yaci Store.** Its `/accounts`
   reply has no `registered` or `active` field, so the check reports `SKIP` for
-  both credentials. The first batch settles it: it withdraws 0 from the
-  pool-batching reward address, which the ledger refuses for an unregistered
-  credential.
+  both credentials. Batches have since run on the devnet, which settles it for
+  pool batching: each withdraws 0 from its reward address, which the ledger
+  refuses for an unregistered credential. Nothing has used the expired-order
+  cancel's yet.
 - **Yaci Store's `/txs/{hash}/utxos`** omits `collateral` and `consumed_by_tx`,
   which Evolution SDK 0.5.19 requires, so `getUtxosByOutRef` failed on the
   devnet. `installYaciStoreFetchShim` (`off-chain/src/node.ts`) now fills them

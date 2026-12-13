@@ -1,11 +1,11 @@
 # A script as the owner of Minswap orders
 
-fungi-fi's funds will sit at a script (the vault), not in a key wallet, so
-every Minswap transaction a user makes from a wallet must also work with a
-script as the owner. Until the vault validator exists, an always-succeeding
-validator, `txValidator`, stands in for it. This document covers that
-validator and how each Minswap transaction is built when a script owns the
-funds.
+fungi-fi's funds sit at a script, the [vault](vault.md), not in a key wallet, so
+its Minswap orders have a script as the owner. This document covers
+`txValidator`, an always-succeeding validator that stood in for the vault before
+it existed, and how each Minswap transaction is built when a script owns the
+funds. It's kept for tests, and for the flows that the vault doesn't allow. The
+vault has its own transactions ([below](#what-is-still-unlike-mainnet)).
 
 Every rule cited below is Minswap's, from the vendored contracts
 (`vendor/minswap-dex-v2`, the same scripts as mainnet). No Minswap rule stops a
@@ -58,8 +58,9 @@ check the output's datum against it (`is_valid_datum`,
 | `hash` | `EODDatumHash(h)` | the datum hash `h` |
 | `inline` | `EODInlineDatum(h)` | the inline datum `d`, where `blake2b_256(serialise_data(d)) = h` |
 
-For a key receiver the validator checks only the address, and no datum is
-attached.
+For a key receiver, a batch checks only the address, and no datum is attached.
+Returning an expired order checks the datum for a key as well
+([`minswap-order-expiry.md`](minswap-order-expiry.md)).
 
 The datum is `Constr 0 []` (`d87980`, hash `923918e4…86f44ec`) unless
 `--datum-cbor` gives another. The hash is blake2b-256 of the datum's Plutus
@@ -117,12 +118,12 @@ Same as the wallet's order (`minswap-liquidity.md`, `minswap-swap.md`,
 | Order address | the order script with the owner's stake credential, which is none for `txValidator`: the enterprise order address |
 
 No Minswap script runs when an order is placed, so nothing checks these
-fields on chain. The fungi-fi vault will have to require them: right
-canceller, receivers and datum.
+fields on chain. The vault does, in `rebalance`: right canceller, receivers and
+datum.
 
 ### Cancel by owner (`cancel --script`)
 
-`authorize_order_license` (`utils.ak:555`) for `OAMSpendScript(h)`: some input
+`authorize_order_license` (`utils.ak:550`) for `OAMSpendScript(h)`: some input
 is at a script whose payment credential is `h`. No signature is needed.
 
 | | |
@@ -213,12 +214,10 @@ The SDK's collateral is a fixed 5 ADA, so the small fee rise doesn't affect it.
   nothing beyond the order, so they are the safe choices until that is
   checked. A read-only Koios query of mainnet orders with script receivers
   would settle it.
-- **Who pays the fee.** Here the protocol wallet, a key wallet, does. A vault may pay from its own
-  funds, which is the same transaction with the fee taken from the script's
-  leftover instead.
+- **Who pays the fee.** The protocol wallet, a key wallet, does. The vault's transactions are
+  also paid for by the wallet that signs them.
 - **Reference script.** `txValidator` (94 bytes) is attached to each
-  transaction. A larger vault would sit in a reference script, as Minswap's
-  do.
+  transaction. The vault's scripts are in reference scripts, as Minswap's are.
 
 ## CLI
 
