@@ -20,7 +20,7 @@ just -f porcini/Justfile dev                 # waits for the devnet, then starts
 
 Without a running devnet or a deployment, runs are recorded as `skipped` with the reason. Porcini re-reads `.env` and the deployment on every run, so it picks them up when they appear and needs no restart.
 
-**Note:** the deployment creates no pools (pool creation is outside the spec), so `/pools` stays empty until something creates one.
+`just minswap all` creates the devnet's 11 pools ([`../spec/devnet-pools.md`](../spec/devnet-pools.md)), so `/pools` fills on the first poll after it. Yields stay at zero until something trades: run `just -f off-chain/Justfile minswap-simulate start` ([`../spec/devnet-simulation.md`](../spec/devnet-simulation.md)).
 
 ## Tests
 
@@ -72,3 +72,32 @@ Each pool includes:
 - **`src/snapshot.ts`**: one run. It records `ok`, `error` or `skipped`, and rebuilds the client after a failure or a connection change, because the devnet's slot config changes when it restarts.
 - **`src/db.ts`**: `node:sqlite` (Node 22.5+), with tables `snapshots` and `pool_states`. Big integers are stored as TEXT. Node prints an `ExperimentalWarning` for `node:sqlite`; it's harmless.
 - **`src/server.ts`**: `node:http` with a small route table.
+
+## Decisions
+
+On top of the snapshots, Porcini decides where a vault's ADA should earn LP fees, and how deposits and withdrawals turn into Minswap orders. It never signs or submits anything. The rules are in [`../spec/porcini.md`](../spec/porcini.md).
+
+| Module | Does |
+|---|---|
+| `src/math.ts` | Minswap's arithmetic, ported from `off-chain/minswap/` with its test vectors |
+| `src/quote.ts` | Exact swap, deposit, withdraw and zap-out quotes, with the same field names as off-chain's order plans |
+| `src/yield.ts` | A pool's fee yield over a window: growth index, fee APY, price change, impermanent loss, net APY |
+| `src/strategy.ts` | Ranks pools, allocates new ADA, and decides hold / exit / move. Cautious by default: caps per pool, a cash reserve, and no move unless it pays for itself twice over in 30 days |
+| `src/vault.ts` | Vault shares: deposits at the share price, pro-rata withdrawals, a performance fee only above the high-water mark |
+
+| Route | Returns |
+|---|---|
+| `GET /pools/:poolId/quote/swap?direction=a-to-b\|b-to-a&amountIn=` | Swap quote |
+| `GET /pools/:poolId/quote/deposit?amountA=&amountB=&slippageBps=` | Deposit quote |
+| `GET /pools/:poolId/quote/withdraw?lp=` | Withdraw quote |
+| `GET /pools/:poolId/quote/zap-out?lp=&want=a\|b` | Zap-out quote |
+| `GET /pools/:poolId/yield?window=24h` | Yield over the window |
+| `GET /strategies/rank?window=24h` | Every pool, ranked, with the reasons a pool is left out |
+| `GET /strategies/allocate?ada=10000` | The deposits for that much new ADA |
+| `GET /vault/preview/deposit?amount=&totalShares=&nav=` | Shares a deposit would buy |
+| `GET /positions/report?poolId=&lp=&deposited=&since=` | Did a real position make money: fees, price effect, costs, profit, break-even |
+| `GET /backtest?ada=&since=1h&window=1h` | What following Porcini's advice at `since` would have earned by now |
+
+The same reports print as plain text without the server: `just -f porcini/Justfile report pools | backtest … | position …` (`src/report-cli.ts`).
+
+Amounts are lovelace or base units, returned as strings. A yield needs at least two snapshots in the window, and a pool must have an hour of history before the strategy uses it. To try this on the devnet, run the trading simulator (`just -f off-chain/Justfile minswap-simulate start`) with `POLL_INTERVAL=30s`.

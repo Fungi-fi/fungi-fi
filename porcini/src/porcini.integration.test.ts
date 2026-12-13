@@ -14,6 +14,7 @@ import { createProviderClient } from "./chain.js";
 import { loadConfig, readConnection } from "./config.js";
 import { Store } from "./db.js";
 import { loadDeployment } from "./deployment.js";
+import { poolFromRow, quoteDeposit, quoteZapOut } from "./quote.js";
 import { makeSnapshotTask } from "./snapshot.js";
 
 const config = loadConfig({ ...process.env, POLL_INTERVAL: "1m" });
@@ -59,6 +60,18 @@ const PROBE = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
     } else {
       expect(row.status).toBe("skipped");
       expect(row.error).toContain("no Minswap deployment");
+    }
+    store.close();
+  });
+
+  it("quotes a 100 ADA deposit and its zap-out on every live ADA pool", { timeout: 60_000 }, async () => {
+    const store = new Store(":memory:");
+    await makeSnapshotTask({ config, store, log: () => {} })();
+    for (const row of store.latestPools().pools.filter((p) => p.assetA === "lovelace")) {
+      const pool = poolFromRow(row);
+      const dep = quoteDeposit(pool, 100_000_000n, 0n);
+      expect(dep.expectedLp).toBeGreaterThan(0n);
+      expect(quoteZapOut(pool, false, dep.expectedLp).expectedOut).toBeLessThan(100_000_000n);
     }
     store.close();
   });

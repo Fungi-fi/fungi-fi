@@ -32,5 +32,12 @@ dev: _install
 start: _install
     npm run --silent start
 
+# Plain-text reports from the database (spec/porcini.md, "Scorecard and backtest"):
+#   just -f porcini/Justfile report pools
+#   just -f porcini/Justfile report backtest --ada 10000 --since 1h [--window 1h]
+#   just -f porcini/Justfile report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
+report *args: _install
+    @npx tsx src/report-cli.ts {{args}}
+
 clean:
     @rm -rf node_modules
