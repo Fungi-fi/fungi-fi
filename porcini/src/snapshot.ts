@@ -2,18 +2,18 @@
 // record a snapshot. Every run is recorded, including the ones that fail or
 // have nothing to read, so gaps in the history can be explained.
 import { createProviderClient, type ProviderClient } from "./chain.js";
-import { readConnection, type Config, type Connection } from "./config.js";
+import { networkOf, readConnection, whyNoConnection, type Config, type Connection } from "./config.js";
 import type { SnapshotRow, Store } from "./db.js";
-import { deploymentPath, loadDeployment, type Deployment } from "./deployment.js";
-import { fetchPools, type FetchResult } from "./pools.js";
+import { loadDeployment, noDeployment, type Deployment } from "./deployment.js";
+import { assetUnit, fetchPools, type FetchResult } from "./pools.js";
 
 export type SnapshotDeps = {
-  config: Pick<Config, "projectDir" | "explicit">;
+  config: Pick<Config, "projectDir" | "explicit" | "preprod" | "minPoolLovelace">;
   store: Store;
   /** Overridable for tests. */
   readConnection?: () => Connection;
-  loadDeployment?: (projectDir: string) => Deployment | undefined;
-  connect?: (indexerUrl: string, yaciAdminUrl: string) => Promise<ProviderClient>;
+  loadDeployment?: typeof loadDeployment;
+  connect?: (connection: Connection & { indexerUrl: string }) => Promise<ProviderClient>;
   fetch?: (client: ProviderClient, deployment: Deployment) => Promise<FetchResult>;
   log?: (msg: string) => void;
 };
@@ -38,34 +38,37 @@ export function makeSnapshotTask(deps: SnapshotDeps): () => Promise<SnapshotRow>
   return async () => {
     const started = Date.now();
 
-    const { indexerUrl, yaciAdminUrl } = connection();
+    const conn = connection();
+    const { indexerUrl, yaciAdminUrl } = conn;
     if (!indexerUrl) {
-      const msg = "INDEXER_URL is not set: the devnet is not running (just -f devnet/Justfile dev)";
+      const msg = whyNoConnection(config);
       log(`${msg}; skipping this run`);
       return finish({ status: "skipped", error: msg }, started);
     }
 
     let deployment: Deployment | undefined;
     try {
-      deployment = load(config.projectDir);
+      deployment = load(config.projectDir, networkOf(config));
     } catch (e) {
       const msg = `cannot read the Minswap deployment: ${errorMessage(e)}`;
       log(msg);
       return finish({ status: "error", error: msg }, started);
     }
     if (!deployment) {
-      const msg = `no Minswap deployment at ${deploymentPath(config.projectDir)}: run "just -f off-chain/Justfile minswap all"`;
+      const msg = noDeployment(config.projectDir, networkOf(config));
       log(msg);
       return finish({ status: "skipped", error: msg }, started);
     }
 
     try {
       const key = `${indexerUrl} ${yaciAdminUrl}`;
-      if (client?.key !== key) client = { key, client: await connect(indexerUrl, yaciAdminUrl) };
-      const { pools, skipped } = await doFetch(client.client, deployment);
+      if (client?.key !== key) client = { key, client: await connect({ ...conn, indexerUrl }) };
+      const { pools: found, skipped } = await doFetch(client.client, deployment);
+      const min = config.minPoolLovelace;
+      const pools = min === 0n ? found : found.filter((p) => assetUnit(p.assetA) === "lovelace" && p.reserveA >= min);
       for (const s of skipped) log(`skipped pool UTxO ${s.outRef}: ${s.reason}`);
       const row = finish({ status: "ok", pools, skippedCount: skipped.length }, started);
-      log(`snapshot ${row.id}: ${pools.length} pool(s)${skipped.length ? `, ${skipped.length} skipped` : ""} in ${row.durationMs} ms`);
+      log(`snapshot ${row.id}: ${pools.length}${pools.length < found.length ? ` of ${found.length}` : ""} pool(s)${skipped.length ? `, ${skipped.length} skipped` : ""} in ${row.durationMs} ms`);
       return row;
     } catch (e) {
       client = undefined;

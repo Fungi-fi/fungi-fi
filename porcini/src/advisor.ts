@@ -1,11 +1,11 @@
 // Porcini's advice for the vault, from the chain as it is now: the vault and the pools
 // are read again for each one, and only the yields come from the stored snapshots.
 import { createProviderClient, type ProviderClient } from "./chain.js";
-import { readConnection, type Config } from "./config.js";
+import { networkOf, readConnection, whyNoConnection, type Config, type Connection, type Network } from "./config.js";
 import { rowOf, type PoolRow, type Store } from "./db.js";
 import { decide, settingsFor, type Decision } from "./decide.js";
-import { deploymentPath, loadDeployment } from "./deployment.js";
-import { fetchPools } from "./pools.js";
+import { loadDeployment, noDeployment } from "./deployment.js";
+import { fetchPools, fetchPoolsOf } from "./pools.js";
 import { poolFromRow } from "./quote.js";
 import { fmtAda } from "./scorecard.js";
 import { pricePools, valueVault, type PricedPool, type Valuation, type VaultState } from "./vault.js";
@@ -14,6 +14,7 @@ import { poolYield, type YieldResult } from "./yield.js";
 
 export type Advice = {
   at: string;
+  network: Network;
   vault: VaultState;
   priced: Map<number, PricedPool>;
   /** Undefined if the vault can't be valued: `problem` says why. */
@@ -31,24 +32,28 @@ export function yieldUpTo(store: Pick<Store, "poolSince">, live: PoolRow, window
 }
 
 export function makeAdvisor(deps: {
-  config: Pick<Config, "projectDir" | "explicit" | "pace">;
+  config: Pick<Config, "projectDir" | "explicit" | "preprod" | "pace">;
   store: Pick<Store, "poolSince">;
-  connect?: (indexerUrl: string, yaciAdminUrl: string) => Promise<Pick<ProviderClient, "getUtxos">>;
+  connect?: (connection: Connection & { indexerUrl: string }) => Promise<Pick<ProviderClient, "getUtxos" | "getUtxosWithUnit">>;
 }): (o?: AdviceOptions) => Promise<Advice> {
   const { config, store } = deps;
   const connect = deps.connect ?? createProviderClient;
   return async ({ windowMs = config.pace.windowMs, exitWindowMs = config.pace.exitWindowMs } = {}) => {
-    const { indexerUrl, yaciAdminUrl } = readConnection(config);
-    if (!indexerUrl) throw new NoVault("INDEXER_URL is not set: the devnet is not running (just -f devnet/Justfile dev)");
-    const deployment = loadDeployment(config.projectDir);
-    if (!deployment) throw new NoVault(`no Minswap deployment at ${deploymentPath(config.projectDir)}: run "just -f off-chain/Justfile minswap all"`);
-    const record = loadVaultRecord(config.projectDir);
-    if (!record) throw new NoVault('there is no vault on this devnet yet: run "just -f off-chain/Justfile vault setup"');
+    const network = networkOf(config);
+    const conn = readConnection(config);
+    const { indexerUrl } = conn;
+    if (!indexerUrl) throw new NoVault(whyNoConnection(config));
+    const deployment = loadDeployment(config.projectDir, network);
+    if (!deployment) throw new NoVault(noDeployment(config.projectDir, network));
+    const record = loadVaultRecord(config.projectDir, network);
+    if (!record) throw new NoVault(network === "preprod" ? "there is no vault on preprod yet (off-chain/preprod.md)" : 'there is no vault on this devnet yet: run "just -f off-chain/Justfile vault setup"');
 
-    const client = await connect(indexerUrl, yaciAdminUrl);
+    const client = await connect({ ...conn, indexerUrl });
     const now = new Date();
-    const [{ pools }, vault] = await Promise.all([fetchPools(client as ProviderClient, deployment), readVault(client, record)]);
-    if (!vault) throw new NoVault("the vault of vault.json isn't on this chain (was the devnet reset?): run \"just -f off-chain/Justfile vault setup\"");
+    const vault = await readVault(client, record);
+    if (!vault) throw new NoVault(`the vault of vault.json isn't on ${network === "devnet" ? 'this chain (was the devnet reset?): run "just -f off-chain/Justfile vault setup"' : network}`);
+    // Nothing is decided about pools that the vault doesn't list
+    const { pools } = await (network === "devnet" ? fetchPools(client, deployment) : fetchPoolsOf(client, deployment, vault.params.pools.map((c) => c.lpUnit)));
 
     const rows = pools.map((p) => rowOf(p, now));
     const byId = new Map(rows.map((r) => [r.poolId, poolFromRow(r)]));
@@ -71,14 +76,15 @@ export function makeAdvisor(deps: {
       },
       settingsFor({ ...config.pace, exitWindowMs }),
     );
-    return { at: now.toISOString(), vault, priced, worth, problem, decision };
+    return { at: now.toISOString(), network, vault, priced, worth, problem, decision };
   };
 }
 
 /** The vault as the API serves it. */
-export function describeVault({ at, vault: v, priced, worth, problem }: Advice) {
+export function describeVault({ at, network, vault: v, priced, worth, problem }: Advice) {
   return {
     at,
+    network,
     ref: v.ref,
     nav: worth?.nav ?? null,
     problem: problem ?? null,

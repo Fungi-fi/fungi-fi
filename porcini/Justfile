@@ -1,10 +1,11 @@
 # Porcini component — Minswap V2 pool indexer (Evolution SDK, TypeScript)
 # Part of fungi-fi
 #
-# Polls the devnet's Minswap V2 pools every POLL_INTERVAL (default 5m), stores
-# each snapshot in SQLite and serves them over HTTP (see README.md). It reads
-# the shared ../.env (INDEXER_URL, YACI_ADMIN_URL) and the deployment that
-# `just -f off-chain/Justfile minswap all` writes; no code is shared.
+# Polls Minswap V2's pools every POLL_INTERVAL (default 5m), on the devnet or
+# on preprod, stores each snapshot in SQLite and serves them over HTTP (see
+# README.md). On the devnet it reads the shared ../.env (INDEXER_URL,
+# YACI_ADMIN_URL) and the deployment that `just -f off-chain/Justfile minswap all`
+# writes; no code is shared.
 
 # Install dependencies only when needed (node_modules missing, or package.json
 # changed since the last install). Same pattern as off-chain/Justfile.
@@ -35,6 +36,11 @@ dev: _install
 start: _install
     npm run --silent start
 
+# Start the server on preprod, whatever the shared .env says. It needs a key in
+# porcini/.env: BLOCKFROST_PROJECT_ID or DEMETER_API_KEY. Long-running: Ctrl-C to stop.
+preprod: _install
+    INDEXER_URL= CARDANO_NETWORK=preprod npm run --silent start
+
 # Plain-text reports from the database (spec/porcini.md, "Scorecard and backtest"):
 #   just -f porcini/Justfile report pools
 #   just -f porcini/Justfile report vault [--window 24h] [--exit-window 7d]   (what its manager should do now)
@@ -42,6 +48,10 @@ start: _install
 #   just -f porcini/Justfile report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
 report *args: _install
     @DEFAULT_PACE=fast npx tsx src/report-cli.ts {{args}}
+
+# The same reports, from preprod's database and chain: just -f porcini/Justfile report-preprod vault
+report-preprod *args: _install
+    @INDEXER_URL= CARDANO_NETWORK=preprod npx tsx src/report-cli.ts {{args}}
 
 clean:
     @rm -rf node_modules

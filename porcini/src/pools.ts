@@ -182,22 +182,36 @@ export function poolFromUtxo(u: UTxO.UTxO, deployment: Deployment): PoolState {
  * `getUtxosWithUnit`, because the Blockfrost provider maps a 404 to "no UTxOs"
  * and so would hide an indexer that doesn't serve `/utxos/{unit}`.
  */
-export async function fetchPools(client: ProviderClient, deployment: Deployment): Promise<FetchResult> {
+export async function fetchPools(client: Pick<ProviderClient, "getUtxos">, deployment: Deployment): Promise<FetchResult> {
+  const utxos: UTxO.UTxO[] = [];
+  for (const addr of deployment.poolAddresses) utxos.push(...(await client.getUtxos(Address.fromBech32(addr))));
+  return decodePools(utxos, deployment);
+}
+
+/**
+ * Only the pools of these LP tokens: a pool holds all of its LP tokens that nobody has.
+ * For public networks, where reading every pool takes seconds and a request per hundred.
+ * Their indexers do serve `/utxos/{unit}` (see fetchPools).
+ */
+export async function fetchPoolsOf(client: Pick<ProviderClient, "getUtxosWithUnit">, deployment: Deployment, lpUnits: readonly string[]): Promise<FetchResult> {
+  const reads = lpUnits.flatMap((unit) => deployment.poolAddresses.map((addr) => client.getUtxosWithUnit(Address.fromBech32(addr), unit)));
+  const { pools, skipped } = decodePools((await Promise.all(reads)).flat(), deployment);
+  return { pools: pools.filter((p) => lpUnits.includes(p.lpUnit)), skipped };
+}
+
+function decodePools(utxos: readonly UTxO.UTxO[], deployment: Deployment): FetchResult {
   const seen = new Set<string>();
   const result: FetchResult = { pools: [], skipped: [] };
-  for (const addr of deployment.poolAddresses) {
-    const utxos = await client.getUtxos(Address.fromBech32(addr));
-    for (const u of utxos) {
-      if (Assets.getByUnit(u.assets, deployment.poolNftUnit) === 0n) continue; // not a pool
-      const ref = outRefOf(u);
-      if (seen.has(ref)) continue;
-      seen.add(ref);
-      try {
-        result.pools.push(poolFromUtxo(u, deployment));
-      } catch (e) {
-        if (!(e instanceof DatumError)) throw e;
-        result.skipped.push({ outRef: ref, reason: e.message });
-      }
+  for (const u of utxos) {
+    if (Assets.getByUnit(u.assets, deployment.poolNftUnit) === 0n) continue; // not a pool
+    const ref = outRefOf(u);
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    try {
+      result.pools.push(poolFromUtxo(u, deployment));
+    } catch (e) {
+      if (!(e instanceof DatumError)) throw e;
+      result.skipped.push({ outRef: ref, reason: e.message });
     }
   }
   return result;

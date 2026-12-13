@@ -11,6 +11,7 @@ import { resolve } from "node:path";
 import { Address, Assets, Bytes, Data, InlineDatum, TransactionHash, type UTxO } from "@evolution-sdk/evolution";
 
 import type { ProviderClient } from "./chain.js";
+import type { Network } from "./config.js";
 import type { Value } from "./quote.js";
 import type { OraclePrice, PendingOrder, PoolConfig, Rational, UserOrder, VaultDatum, VaultParams, VaultState } from "./vault.js";
 
@@ -31,11 +32,11 @@ export type VaultRecord = {
 };
 const FIELDS = ["paramsAddress", "vaultAddress", "orderAddress", "feedsAddress", "paramsToken", "vaultToken", "shareToken"] as const;
 
-export const vaultRecordPath = (projectDir: string) => resolve(projectDir, "off-chain/minswap/deployed/devnet/vault.json");
+export const vaultRecordPath = (projectDir: string, network: Network = "devnet") => resolve(projectDir, `off-chain/minswap/deployed/${network}/vault.json`);
 
 /** The vault's record, or undefined if there is no vault yet. Throws if it's from before `onChain`. */
-export function loadVaultRecord(projectDir: string): VaultRecord | undefined {
-  const path = vaultRecordPath(projectDir);
+export function loadVaultRecord(projectDir: string, network: Network = "devnet"): VaultRecord | undefined {
+  const path = vaultRecordPath(projectDir, network);
   if (!existsSync(path)) return undefined;
   const { onChain } = JSON.parse(readFileSync(path, "utf-8")) as { onChain?: Partial<VaultRecord> };
   if (!onChain || FIELDS.some((f) => typeof onChain[f] !== "string")) {

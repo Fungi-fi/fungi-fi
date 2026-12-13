@@ -1,9 +1,11 @@
-// Reaching the devnet with Evolution SDK.
+// Reaching the devnet or preprod with Evolution SDK.
 //
 // Ported from off-chain/src/node.ts (fetchYaciChain, installYaciStoreFetchShim,
 // createProviderClient): components talk through .env and files, never by
 // importing each other (AGENTS.md golden rule 5).
-import { type Chain, Client } from "@evolution-sdk/evolution";
+import { type Chain, Client, preprod } from "@evolution-sdk/evolution";
+
+import type { Connection } from "./config.js";
 
 /**
  * Build an Evolution SDK `Chain` from Yaci DevKit's live shelley genesis, so
@@ -89,7 +91,8 @@ export function installYaciStoreFetchShim(): void {
 }
 
 /** A provider-only client: reads the chain, no wallet. */
-export async function createProviderClient(indexerUrl: string, yaciAdminUrl: string) {
+export async function createProviderClient({ indexerUrl, yaciAdminUrl, projectId }: Connection & { indexerUrl: string }) {
+  if (projectId) return Client.make(preprod).withBlockfrost({ baseUrl: indexerUrl, projectId });
   installYaciStoreFetchShim();
   const chain = await fetchYaciChain(yaciAdminUrl);
   return Client.make(chain).withBlockfrost({

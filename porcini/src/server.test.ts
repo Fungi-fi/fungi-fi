@@ -37,7 +37,7 @@ const t0 = Date.UTC(2026, 11, 12);
 store.recordSnapshot({ takenAt: new Date(t0), status: "ok", pools: [pool(0n)], durationMs: 1 });
 store.recordSnapshot({ takenAt: new Date(t0 + 2 * HOUR), status: "ok", pools: [pool(40n)], durationMs: 1 });
 const poller = new Poller(async () => store.latestSnapshot()!, 60_000);
-const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", pace: NORMAL, dbPath: ":memory:" };
+const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", pace: NORMAL, dbPath: ":memory:", minPoolLovelace: 0n };
 const routes = makeRoutes({ config, store, poller });
 const get = async (url: string) => {
   const r = await dispatch(routes, "GET", url);
@@ -110,6 +110,13 @@ describe("yield and strategy routes", () => {
 
 });
 
+test("/health doesn't show the key of preprod's API", async () => {
+  const onPreprod = { ...config, preprod: { indexerUrl: "https://api", projectId: "preprodSecret" } };
+  const health = toJson((await dispatch(makeRoutes({ config: onPreprod, store, poller }), "GET", "/health")).body);
+  expect(JSON.parse(health)).toMatchObject({ network: "preprod", connection: { indexerUrl: "https://api" } });
+  expect(health).not.toContain("preprodSecret");
+});
+
 describe("vault routes", () => {
   const vault = vaultOf({ value: { lovelace: 100n * ADA } });
   const live = new Map([bigPool("01"), bigPool("02")].map((p) => [p.poolId, p]));
@@ -120,7 +127,7 @@ describe("vault routes", () => {
     advise: async (o) => {
       asked.push(o);
       const decision = decide({ vault, pools: live, yields: [], exitYields: [], now: NOW });
-      return { at: "now", vault, priced, worth: valueVault(vault, priced), decision };
+      return { at: "now", network: "devnet", vault, priced, worth: valueVault(vault, priced), decision };
     },
   });
   const ask = async (url: string) => {
@@ -129,8 +136,8 @@ describe("vault routes", () => {
   };
 
   test("the vault, its decision and the previews", async () => {
-    expect((await ask("/vault")).body).toMatchObject({ ref: vault.ref, nav: String(100n * ADA), pools: [{ index: 0, stalePrice: null }, { index: 1 }] });
-    expect((await ask("/vault/decision?window=2h&exitWindow=3d")).body).toMatchObject({ vault: vault.ref, action: "hold", trades: [] });
+    expect((await ask("/vault")).body).toMatchObject({ network: "devnet", ref: vault.ref, nav: String(100n * ADA), pools: [{ index: 0, stalePrice: null }, { index: 1 }] });
+    expect((await ask("/vault/decision?window=2h&exitWindow=3d")).body).toMatchObject({ network: "devnet", vault: vault.ref, action: "hold", trades: [] });
     expect(asked.at(-1)).toEqual({ windowMs: 2 * HOUR, exitWindowMs: 72 * HOUR });
     expect((await ask(`/vault/preview/deposit?amount=${10n * ADA}`)).body.shares).toBe(String(10n * ADA));
     expect((await ask(`/vault/preview/withdraw?shares=${99n * ADA}`)).body).toMatchObject({ lovelace: String(99n * ADA), needsSale: true });

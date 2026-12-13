@@ -32,7 +32,7 @@ async function indexerAnswers(url: string): Promise<boolean> {
   }
 }
 
-const live = connection.indexerUrl !== undefined && (await indexerAnswers(connection.indexerUrl));
+const live = !config.preprod && connection.indexerUrl !== undefined && (await indexerAnswers(connection.indexerUrl));
 
 if (requireDevnet && connection.indexerUrl !== undefined && !live) {
   describe("Porcini on a Yaci devnet", () => {
@@ -47,7 +47,7 @@ const PROBE = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
 
 (live ? describe : describe.skip)("Porcini on a Yaci devnet", () => {
   it("queries UTxOs through Evolution SDK", { timeout: 30_000 }, async () => {
-    const client = await createProviderClient(connection.indexerUrl!, connection.yaciAdminUrl);
+    const client = await createProviderClient({ ...connection, indexerUrl: connection.indexerUrl! });
     const utxos = await client.getUtxos(Address.fromBech32(PROBE));
     expect(Array.isArray(utxos)).toBe(true);
   });

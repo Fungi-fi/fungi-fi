@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { Data } from "@evolution-sdk/evolution";
+import { Address, Assets, Data, InlineDatum, TransactionHash, UTxO } from "@evolution-sdk/evolution";
 
-import { assetUnit, decodePoolDatum, lpAssetName, prices, ratio } from "./pools.js";
+import type { ProviderClient } from "./chain.js";
+import type { Deployment } from "./deployment.js";
+import { assetUnit, decodePoolDatum, fetchPoolsOf, lpAssetName, prices, ratio } from "./pools.js";
 
 const MIN = { policyId: "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6", assetName: "4d494e" };
 const ADA = { policyId: "", assetName: "" };
@@ -78,5 +80,34 @@ describe("ratio / prices", () => {
   test("assetUnit", () => {
     expect(assetUnit(ADA)).toBe("lovelace");
     expect(assetUnit(MIN)).toBe(MIN.policyId + MIN.assetName);
+  });
+});
+
+describe("fetchPoolsOf", () => {
+  const LP = "aa".repeat(28);
+  const address = "addr_test1zrtt4xm4p84vse3g3l6swtf2rqs943t0w39ustwdszxt3l5rajt8r8wqtygrfduwgukk73m5gcnplmztc5tl5ngy0upqhns793";
+  const deployment: Deployment = { path: "x", lpPolicyId: LP, poolNftUnit: `${LP}4d5350`, poolAddresses: [address] };
+  const lpUnit = LP + lpAssetName(ADA, MIN);
+  const utxo = (index: bigint, units: string[], datum: Data.Data) =>
+    new UTxO.UTxO({
+      transactionId: TransactionHash.fromHex("ee".repeat(32)),
+      index,
+      address: Address.fromBech32(address),
+      assets: units.reduce((a, u) => Assets.addByHex(a, u.slice(0, 56), u.slice(56), 1n), Assets.fromLovelace(5n)),
+      datumOption: new InlineDatum.InlineDatum({ data: datum }),
+    });
+
+  test("only the pools of those LP tokens, and no UTxO that just holds some", async () => {
+    const asked: string[] = [];
+    const client = {
+      getUtxosWithUnit: async (_: unknown, unit: string) => {
+        asked.push(unit);
+        return [utxo(0n, [deployment.poolNftUnit, lpUnit], poolDatum()), utxo(1n, [lpUnit], poolDatum())];
+      },
+    } as unknown as ProviderClient;
+    const r = await fetchPoolsOf(client, deployment, [lpUnit]);
+    expect(asked).toEqual([lpUnit]);
+    expect(r.pools.map((p) => [p.lpUnit, p.outRef])).toEqual([[lpUnit, `${"ee".repeat(32)}#0`]]);
+    expect(r.skipped).toEqual([]);
   });
 });

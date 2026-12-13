@@ -8,6 +8,10 @@
 // The shared .env is re-read on every poll (see
 // readConnection), so Porcini started before the devnet picks it up once the
 // devnet publishes it, and drops it when `just -f devnet/Justfile clean` blanks it.
+//
+// With INDEXER_URL blank and CARDANO_NETWORK=preprod when it starts, Porcini is on preprod
+// until it stops, through blockfrost.io (BLOCKFROST_PROJECT_ID) or Demeter
+// (DEMETER_API_KEY). Keys are never read from the shared .env: it's committed.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -24,7 +28,13 @@ export type Connection = {
   indexerUrl?: string;
   /** Yaci DevKit admin API (genesis for slot config). */
   yaciAdminUrl: string;
+  /** Set on preprod: the key of its API. A secret. */
+  projectId?: string;
 };
+
+export type Network = "devnet" | "preprod";
+/** The connection to preprod. Without a key there is none yet, and runs are skipped. */
+export type Preprod = { indexerUrl: string; projectId: string } | { missing: string };
 
 /** How long Porcini looks before it acts. Real pools are judged on days; a test on the devnet can't wait for that. */
 export type Pace = {
@@ -54,7 +64,18 @@ export type Config = {
   dbPath: string;
   /** Connection as given explicitly in the environment; these win over the shared .env. */
   explicit: { indexerUrl?: string; yaciAdminUrl?: string };
+  /** Porcini is on preprod, and not on the devnet. */
+  preprod?: Preprod;
+  /** Only ADA pools with this much lovelace a side are stored. 0: every pool. */
+  minPoolLovelace: bigint;
 };
+export const networkOf = (config: Pick<Config, "preprod">): Network => (config.preprod ? "preprod" : "devnet");
+
+/**
+ * Preprod has some 500 pools, and nearly all are too small to use. This is half of what the
+ * strategy asks for (strategy.ts, `minTvlLovelace`), so that a pool has a history by then.
+ */
+const PREPROD_MIN_POOL_ADA = "10000";
 
 const UNIT_MS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
 
@@ -86,11 +107,29 @@ export function loadConfig(env?: Record<string, string | undefined>): Config {
   return build(process.env);
 }
 
+/** Preprod, if that's where this starts: no devnet is named, and CARDANO_NETWORK says so. */
+function preprodOf(env: Record<string, string | undefined>, projectDir: string): Preprod | undefined {
+  const shared = readShared(projectDir);
+  // INDEXER_URL= in the environment means no devnet, whatever the shared .env has
+  if (blank(env.INDEXER_URL ?? shared.INDEXER_URL)) return undefined;
+  if (blank(env.CARDANO_NETWORK ?? shared.CARDANO_NETWORK) !== "preprod") return undefined;
+  const blockfrost = blank(env.BLOCKFROST_PROJECT_ID);
+  if (blockfrost) {
+    if (!blockfrost.startsWith("preprod")) return { missing: "BLOCKFROST_PROJECT_ID is for another network than preprod" };
+    return { indexerUrl: "https://cardano-preprod.blockfrost.io/api/v0", projectId: blockfrost };
+  }
+  const demeter = blank(env.DEMETER_API_KEY);
+  if (demeter) return { indexerUrl: "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0", projectId: demeter };
+  return { missing: "preprod needs BLOCKFROST_PROJECT_ID or DEMETER_API_KEY, in the environment or porcini/.env" };
+}
+
 function build(env: Record<string, string | undefined>): Config {
   const port = Number(blank(env.PORT) ?? 3000);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error(`PORT "${env.PORT}" is not a valid port`);
-  // `just dev` and `just report` are for the devnet, and set the second
-  const named = blank(env.PACE) ?? blank(env.DEFAULT_PACE) ?? "normal";
+  const projectDir = resolve(blank(env.FUNGI_FI_DIR) ?? "..");
+  const preprod = preprodOf(env, projectDir);
+  // `just dev` and `just report` set the second, for the devnet
+  const named = blank(env.PACE) ?? (preprod ? undefined : blank(env.DEFAULT_PACE)) ?? "normal";
   if (!Object.hasOwn(PACES, named)) throw new Error(`PACE "${named}" is unknown: use ${Object.keys(PACES).join(" or ")}`);
   const defaults = PACES[named as keyof typeof PACES];
   const duration = (name: "WINDOW" | "MIN_HISTORY" | "EXIT_WINDOW") => {
@@ -106,24 +145,38 @@ function build(env: Record<string, string | undefined>): Config {
   for (const [what, needs, window] of [["MIN_HISTORY", pace.minHistoryMs, pace.windowMs], ["half of EXIT_WINDOW", pace.exitWindowMs / 2, pace.exitWindowMs]] as const) {
     if (needs > window - pollIntervalMs) throw new Error(`with a poll every ${pollIntervalMs / 1000}s, a window of ${window / 1000}s never has the ${needs / 1000}s of history that ${what} asks for`);
   }
+  const minPool = blank(env.MIN_POOL_ADA) ?? (preprod ? PREPROD_MIN_POOL_ADA : "0");
+  if (!/^\d+$/.test(minPool)) throw new Error(`MIN_POOL_ADA "${minPool}" is not a whole number of ADA`);
   return {
     pollIntervalMs,
     pace,
     port,
     host: blank(env.LISTEN_HOST) ?? "127.0.0.1",
-    projectDir: resolve(blank(env.FUNGI_FI_DIR) ?? ".."),
-    dbPath: blank(env.DB_PATH) ?? "./porcini.sqlite",
+    projectDir,
+    // One for each network: a history that mixes them would be nonsense
+    dbPath: blank(env.DB_PATH) ?? (preprod ? "./porcini-preprod.sqlite" : "./porcini.sqlite"),
     explicit: { indexerUrl: noSlash(blank(env.INDEXER_URL)), yaciAdminUrl: noSlash(blank(env.YACI_ADMIN_URL)) },
+    ...(preprod && { preprod }),
+    minPoolLovelace: BigInt(minPool) * 1_000_000n,
   };
 }
 
 /** The shared .env's path. */
 export const sharedEnvPath = (config: Pick<Config, "projectDir">) => resolve(config.projectDir, ".env");
 
-/** The chain connection right now: explicit env, else the shared .env as it is on disk. */
-export function readConnection(config: Pick<Config, "projectDir" | "explicit">): Connection {
-  const path = sharedEnvPath(config);
-  const shared = existsSync(path) ? parseDotenv(readFileSync(path)) : {};
+function readShared(projectDir: string): Record<string, string> {
+  const path = sharedEnvPath({ projectDir });
+  return existsSync(path) ? parseDotenv(readFileSync(path)) : {};
+}
+
+/** Why there is no connection, for who has to fix it. */
+export const whyNoConnection = (config: Pick<Config, "preprod">) =>
+  config.preprod && "missing" in config.preprod ? config.preprod.missing : "INDEXER_URL is not set: the devnet is not running (just -f devnet/Justfile dev)";
+
+/** The chain connection right now: preprod's, or explicit env, else the shared .env as it is on disk. */
+export function readConnection(config: Pick<Config, "projectDir" | "explicit" | "preprod">): Connection {
+  if (config.preprod) return { yaciAdminUrl: DEFAULT_YACI_ADMIN_URL, ...("missing" in config.preprod ? {} : config.preprod) };
+  const shared = readShared(config.projectDir);
   return {
     indexerUrl: config.explicit.indexerUrl ?? noSlash(blank(shared.INDEXER_URL)),
     yaciAdminUrl: config.explicit.yaciAdminUrl ?? noSlash(blank(shared.YACI_ADMIN_URL)) ?? DEFAULT_YACI_ADMIN_URL,

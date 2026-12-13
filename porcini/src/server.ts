@@ -24,7 +24,7 @@
 //   GET  /backtest?ada=&since=&window=                      what following Porcini's advice at `since` did
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import { readConnection, type Config } from "./config.js";
+import { networkOf, readConnection, type Config } from "./config.js";
 import { settingsFor } from "./decide.js";
 import type { PoolRow, SnapshotRow, Store } from "./db.js";
 import { deploymentPath, loadDeployment } from "./deployment.js";
@@ -136,19 +136,23 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       method: "GET",
       pattern: /^\/health$/,
       handler: () => {
+        const connection = readConnection(config);
         let deployment: unknown;
         try {
-          const d = loadDeployment(config.projectDir);
+          const d = loadDeployment(config.projectDir, networkOf(config));
           deployment = d
             ? { status: "found", path: d.path, lpPolicyId: d.lpPolicyId, poolNftUnit: d.poolNftUnit, poolAddresses: d.poolAddresses }
-            : { status: "missing", path: deploymentPath(config.projectDir) };
+            : { status: "missing", path: deploymentPath(config.projectDir, networkOf(config)) };
         } catch (e) {
           deployment = { status: "invalid", error: errorMessage(e) };
         }
         return ok({
           pollIntervalMs: config.pollIntervalMs,
           pace: config.pace,
-          connection: readConnection(config),
+          minPoolLovelace: config.minPoolLovelace,
+          network: networkOf(config),
+          // Without the key
+          connection: { indexerUrl: connection.indexerUrl, yaciAdminUrl: connection.yaciAdminUrl },
           deployment,
           polling: poller.running,
           lastRun: store.latestSnapshot(),
@@ -265,12 +269,12 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       method: "GET",
       pattern: /^\/vault\/decision$/,
       handler: async (_, url) => {
-        const { at, decision, vault } = await advise({
+        const { at, network, decision, vault } = await advise({
           windowMs: windowParam(url, config.pace.windowMs),
           exitWindowMs: windowParam(url, config.pace.exitWindowMs, "exitWindow"),
         });
         // `vault` is the UTxO that this was decided on: once it's spent, ask again
-        return ok({ at, vault: vault.ref, ...decision });
+        return ok({ at, network, vault: vault.ref, ...decision });
       },
     },
     {

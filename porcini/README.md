@@ -1,6 +1,6 @@
 # Porcini
 
-Porcini indexes the Minswap DEX V2 liquidity pools on the local devnet. Every `POLL_INTERVAL` (default 5 minutes) it reads the pools through the Evolution SDK, decodes their datums, stores the snapshot in SQLite, and serves the data over HTTP.
+Porcini indexes the Minswap DEX V2 liquidity pools, on the local devnet or on preprod. Every `POLL_INTERVAL` (default 5 minutes) it reads the pools through the Evolution SDK, decodes their datums, stores the snapshot in SQLite, and serves the data over HTTP.
 
 It reads the deployment described in [`../spec/minswap-deployment.md`](../spec/minswap-deployment.md).
 
@@ -22,6 +22,23 @@ Without a running devnet or a deployment, runs are recorded as `skipped` with th
 
 `just minswap all` creates the devnet's 11 pools ([`../spec/devnet-pools.md`](../spec/devnet-pools.md)), so `/pools` fills on the first poll after it. Yields stay at zero until something trades: run `just -f off-chain/Justfile minswap-simulate start` ([`../spec/devnet-simulation.md`](../spec/devnet-simulation.md)).
 
+### On preprod
+
+Put one key in `porcini/.env` (gitignored): `BLOCKFROST_PROJECT_ID`, or `DEMETER_API_KEY`, which is used when only that one is set. Blockfrost closes preprod on 2026-12-30. Then:
+
+```bash
+just -f porcini/Justfile preprod               # polls preprod, serves on :3000
+just -f porcini/Justfile report-preprod vault  # the vault, the decision, and why
+```
+
+- **It doesn't touch the devnet's settings.** The command picks the network, whatever the shared `.env` says. Porcini is also on preprod if `INDEXER_URL` is blank and `CARDANO_NETWORK=preprod` when it starts, and it stays there until it stops.
+- **The pace is normal**, also with `just report`: it invests after an hour of history. Set `PACE` to change it.
+- **Only larger pools are stored:** ADA pools with at least 10,000 ADA a side (`MIN_POOL_ADA`), which is half of what the strategy needs. On 2026-12-13 that was 33 of 493. Storing them all takes about 150 MB a day.
+- **It has its own database**, `porcini-preprod.sqlite`.
+- **It uses Minswap's own deployment**, from `vendor/minswap-dex-v2/deployed/preprod/script.json`, and the vault of `off-chain/minswap/deployed/preprod/vault.json`.
+- **Requests:** about 15 for each poll, and 6 for each `/vault` or `/vault/decision`, which read only the vault's own pools.
+- One port serves one network. The keeper and the web app check the `network` in the answers, and don't use a Porcini that is on another one.
+
 ## Tests
 
 ```bash
@@ -41,16 +58,19 @@ Set these in the environment or in `porcini/.env` (see `.env.example`).
 | `WINDOW`, `MIN_HISTORY`, `EXIT_WINDOW` | from the pace | The parts of the pace |
 | `PORT` | `3000` | |
 | `LISTEN_HOST` | `127.0.0.1` | This machine only. There's no authentication, and the vault's keeper follows what is served |
-| `DB_PATH` | `./porcini.sqlite` | |
+| `DB_PATH` | `./porcini.sqlite`, or `./porcini-preprod.sqlite` | One file must not hold both networks |
 | `FUNGI_FI_DIR` | `..` | Project root |
 | `INDEXER_URL`, `YACI_ADMIN_URL` | from `../.env` | Set them only to pin an endpoint |
+| `CARDANO_NETWORK` | from `../.env` | `preprod`, with `INDEXER_URL` blank, is preprod. Anything else is the devnet |
+| `BLOCKFROST_PROJECT_ID`, `DEMETER_API_KEY` | none | For preprod, one of them. Never read from `../.env`, which is committed |
+| `MIN_POOL_ADA` | `0`, or `10000` on preprod | Only ADA pools with this much ADA a side are stored. `0`: every pool |
 | `DEVNET_WAIT_TIMEOUT` | none | Seconds `dev` waits for the devnet before giving up |
 
 ## HTTP API
 
 | Route | Returns |
 |---|---|
-| `GET /health` | Interval, current connection, deployment status, last run, last successful run, next run time |
+| `GET /health` | Network, interval, current connection (without the key), deployment status, last run, last successful run, next run time |
 | `GET /pools` | `{ snapshot, pools }` from the latest successful snapshot |
 | `GET /pools/:poolId` | One pool's latest state. `poolId` is the LP asset name; the full LP unit also works |
 | `GET /pools/:poolId/history?limit=100` | That pool over time, newest first |
@@ -68,9 +88,9 @@ Each pool includes:
 
 ## How it works
 
-- **`src/deployment.ts`**: reads `off-chain/minswap/deployed/devnet/script.json`. From it, it takes the LP policy ID, the pool NFT unit (`<lpPolicyId>4d5350`, "MSP") and the pool addresses.
-- **`src/chain.ts`**: builds a provider-only Evolution SDK client, ported from `off-chain/src/node.ts` (live devnet genesis plus the Yaci Store fetch shim). Components share files, not code (AGENTS.md golden rule 5).
-- **`src/pools.ts`**: fetches the UTxOs at each pool address and keeps those holding the pool NFT. It then decodes the inline `PoolDatum` (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`) and derives the pool ID with Minswap's `compute_lp_asset_name` (`utils.ak`; the test uses Minswap's own vector). It uses `getUtxos` plus a local filter, not `getUtxosWithUnit`, because the SDK treats a 404 there as "no UTxOs".
+- **`src/deployment.ts`**: reads `off-chain/minswap/deployed/devnet/script.json`, or Minswap's own on preprod. From it, it takes the LP policy ID, the pool NFT unit (`<lpPolicyId>4d5350`, "MSP") and the pool addresses.
+- **`src/chain.ts`**: builds a provider-only Evolution SDK client, ported from `off-chain/src/node.ts` (live devnet genesis plus the Yaci Store fetch shim; on preprod, Blockfrost's or Demeter's API). Components share files, not code (AGENTS.md golden rule 5).
+- **`src/pools.ts`**: fetches the UTxOs at each pool address and keeps those holding the pool NFT. It then decodes the inline `PoolDatum` (`vendor/minswap-dex-v2/lib/amm_dex_v2/types.ak`) and derives the pool ID with Minswap's `compute_lp_asset_name` (`utils.ak`; the test uses Minswap's own vector). It uses `getUtxos` plus a local filter, not `getUtxosWithUnit`, because the SDK treats a 404 there as "no UTxOs". On preprod, decisions do use it, to read only the vault's pools.
 - **`src/poller.ts`**: runs once immediately, then `POLL_INTERVAL` after each run finishes. Runs never overlap.
 - **`src/snapshot.ts`**: one run. It records `ok`, `error` or `skipped`, and rebuilds the client after a failure or a connection change, because the devnet's slot config changes when it restarts.
 - **`src/db.ts`**: `node:sqlite` (Node 22.5+), with tables `snapshots` and `pool_states`. Big integers are stored as TEXT. Node prints an `ExperimentalWarning` for `node:sqlite`; it's harmless.

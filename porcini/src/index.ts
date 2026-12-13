@@ -1,7 +1,7 @@
-// Porcini: polls the devnet's Minswap V2 pools, stores snapshots in SQLite,
+// Porcini: polls Minswap V2's pools, on the devnet or preprod, stores snapshots in SQLite,
 // and serves them over HTTP. See README.md.
 import { makeAdvisor } from "./advisor.js";
-import { loadConfig, readConnection } from "./config.js";
+import { loadConfig, networkOf, readConnection } from "./config.js";
 import { Store } from "./db.js";
 import { Poller } from "./poller.js";
 import { startServer } from "./server.js";
@@ -35,7 +35,7 @@ const server = await startServer({ config, store, poller, advise });
 
 console.log(`[porcini] listening on http://${config.host}:${config.port}`);
 console.log(
-  `[porcini] polling every ${config.pollIntervalMs / 1000}s; indexer ${readConnection(config).indexerUrl ?? "(not set yet)"}; db ${config.dbPath}`,
+  `[porcini] polling every ${config.pollIntervalMs / 1000}s on ${networkOf(config)}; indexer ${readConnection(config).indexerUrl ?? "(not set yet)"}; db ${config.dbPath}`,
 );
 poller.start();
 

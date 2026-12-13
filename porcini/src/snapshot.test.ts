@@ -10,7 +10,7 @@ import { Poller } from "./poller.js";
 import { NORMAL } from "./test-fixtures.js";
 import { makeSnapshotTask } from "./snapshot.js";
 
-const config = { projectDir: "/nowhere", explicit: {} };
+const config = { projectDir: "/nowhere", explicit: {}, minPoolLovelace: 0n };
 const live: Connection = { indexerUrl: "http://indexer", yaciAdminUrl: "http://admin" };
 
 const deployment: Deployment = {
@@ -121,6 +121,22 @@ describe("snapshot task + store", () => {
     expect(row.error).toContain("minswap all");
     expect(store.latestPools().snapshot).toBeNull();
   });
+});
+
+test("stores only ADA pools of the size asked for", async () => {
+  const store = new Store(":memory:");
+  const token = { policyId: "cc".repeat(28), assetName: "41" };
+  const task = makeSnapshotTask({
+    config: { ...config, minPoolLovelace: 100n },
+    store,
+    log: silent,
+    readConnection: () => live,
+    loadDeployment: () => deployment,
+    connect: async () => fakeClient,
+    fetch: async () => ({ pools: [pool(99n), pool(100n), { ...pool(101n), assetA: token }], skipped: [] }),
+  });
+  expect(await task()).toMatchObject({ status: "ok", poolCount: 1 });
+  expect(store.latestPools().pools.map((p) => p.reserveA)).toEqual(["100"]);
 });
 
 describe("HTTP routes", () => {
