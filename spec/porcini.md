@@ -130,7 +130,7 @@ The vault's rules are those of [`vault.md`](vault.md), and the code follows `off
 
 | What | How |
 |---|---|
-| Where it is | `onChain` in `off-chain/minswap/deployed/devnet/vault.json`. Every `just vault` command that opens the vault keeps it right |
+| Where it is | `onChain` in `off-chain/minswap/deployed/<network>/vault.json`, with the network `devnet` or `preprod`. Every `just vault` command that opens the vault keeps it right |
 | What is read | The params, the vault's datum and value, what Minswap returned, users' orders, the price feeds |
 | Value of LP tokens | `2·√(reserveA · reserveB · price) · lp / totalLiquidity`, at the oracle's price. The scorecard uses the spot price instead |
 | NAV | `cash + invested − perf_fee · (invested − cost)`, as the next `settle` would find it |
@@ -156,7 +156,7 @@ The vault does one thing at a time: `settle` can't run while orders are in fligh
 | `settle` | None of these, and the manager has been quiet for half of `escape_timeout`. Otherwise anyone could act in their place | `just vault settle` |
 | `hold` | Nothing to do | |
 
-The keeper reads `vault`, `action`, `reason`, `stalePrices` and `trades` (`type`, `pool`, `poolId`, `amount`, `reason`), and refuses an answer that it doesn't know: change `parseDecision` in `off-chain/vault/keeper.ts` along with them.
+The keeper reads `network`, `vault`, `action`, `reason`, `stalePrices` and `trades` (`type`, `pool`, `poolId`, `amount`, `reason`), and refuses an answer that it doesn't know: change `parseDecision` in `off-chain/vault/keeper.ts` along with them.
 
 With the trades come a `reason`, and `notes` with what was considered and left, and why.
 
@@ -171,9 +171,17 @@ How long Porcini looks before it acts is `PACE`, and each part can be changed by
 | `MIN_HISTORY` | 1h | 3m | once this much is known |
 | `EXIT_WINDOW` | 7d | 10m | a position is left on its yield over this, once half is known |
 
-`fast` is for tests on the devnet, and what `just -f porcini/Justfile dev` uses. It's much too nervous for real pools. Nothing else changes with the pace: a trade still has to earn twice its cost within 30 days, at the yield of the window.
+`fast` is for tests on the devnet, and what `just -f porcini/Justfile dev` uses. It's much too nervous for real pools, so preprod is `normal` unless `PACE` says otherwise. Nothing else changes with the pace: a trade still has to earn twice its cost within 30 days, at the yield of the window.
 
 A decision doesn't wait for a poll. It reads the vault and the pools from the chain whenever it's asked for, and the snapshots only give the start of each window.
+
+### Networks
+
+Porcini runs on the devnet or on preprod, one at a time ([how](../porcini/README.md#on-preprod)). The rules are the same on both. What differs on preprod:
+
+- It stores only ADA pools with at least 10,000 ADA a side, half of the strategy's minimum depth. So the rankings, quotes and backtests don't have the smaller ones.
+- A decision reads only the pools that the vault lists, whatever their size.
+- `/health`, `/vault` and `/vault/decision` say which `network` they're about. The keeper and the web app refuse another one than theirs.
 
 ### Raising cash
 
@@ -267,7 +275,7 @@ Unallocated ADA counts as no gain and no loss. The stored pools don't contain th
 | `GET /positions/report?poolId=&lp=&deposited=&since=` | position report |
 | `GET /backtest?ada=&since=&window=1h` | backtest |
 
-Bigints are returned as strings. The `/vault` routes answer 404 if there's no devnet or no vault. `just -f porcini/Justfile report vault` prints the same without the server, and the server logs the decision after each poll, when it changes.
+Bigints are returned as strings. The `/vault` routes answer 404 if there's no connection or no vault. `just -f porcini/Justfile report vault` prints the same without the server, and the server logs the decision after each poll, when it changes.
 
 ## Not yet
 
@@ -277,4 +285,4 @@ Bigints are returned as strings. The `/vault` routes answer 404 if there's no de
 - Suggesting pools that the vault doesn't list. Porcini says nothing about them; only the admin can add one.
 - The token that `just vault send remove` leaves in the vault. Porcini counts it, but doesn't swap it.
 - Spam. `settle` fills any valid order, whatever its fee, and each one costs the manager.
-- Networks other than the devnet.
+- Mainnet, and keeping the database small: snapshots are never deleted (about 10 MB a day on preprod).

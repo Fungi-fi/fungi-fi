@@ -228,7 +228,10 @@ just vault exit all
   wallet's coin selection never sees them, so it can't spend them by accident.
 - **The oracle is account 4**, which publishes whatever it wants: by default, the spot
   price of the pools. A price is good for 60 minutes, and 2% away from the pool's.
-- `vault/config.ts` has the rest of the params. `escape_timeout` is 15 minutes.
+- `vault/config.ts` has the rest of the params. `escape_timeout` is 15 minutes on the
+  devnet. On preprod it's a year, so the keeper doesn't have to settle just to show that the
+  manager is there. Until then nobody can `exit` without the manager: to test that, lower it
+  with `just vault params --escape-minutes N`.
 - `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from.
   After a reset of the devnet, `setup` makes a new vault. Its `onChain` has the addresses
   and tokens, for [Porcini](porcini.md#the-vault-vaultts-vault-statets), which reads the
@@ -249,7 +252,7 @@ manager, and **asks before each transaction**. Without someone there to answer, 
 runs with `--yes`, which agrees to everything ([below](#without-anyone-there)).
 
 ```bash
-just -f porcini/Justfile dev     # one terminal: what to do (it needs an hour of history to invest)
+just -f porcini/Justfile dev     # one terminal: what to do (on preprod: `preprod` instead of `dev`, and it needs an hour of history to invest)
 just vault keeper                # another: do it. [--porcini URL] [--every 15] [--yes]
 just vault batch                 # a third, on the devnet: fill the orders, when it says `wait` (the trading simulator also does)
 ```
@@ -272,7 +275,7 @@ just vault batch                 # a third, on the devnet: fill the orders, when
   stays in `off-chain/`; on the devnet the same wallet is also the admin.
 
 It trusts Porcini to decide when and how much, within the vault's limits. Porcini listens on
-this machine only.
+this machine only, and has to be on the same network: the keeper refuses another one's answer.
 
 #### Without anyone there
 
