@@ -173,6 +173,7 @@ export const ORDER_ADA = 2_000_000n;
 
 /** The part of Porcini's GET /vault that the page shows. Amounts are integer strings. */
 interface PorciniVault {
+  network: string;
   nav: string | null;
   problem: string | null;
   cash: string;

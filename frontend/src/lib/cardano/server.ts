@@ -214,12 +214,21 @@ async function vaultInfo(p: Provider): Promise<{ info: VaultInfo; vault?: VaultO
     throw e;
   }
   const porcini = await fetchPorciniVault(process.env.PORCINI_URL || "http://127.0.0.1:3000");
-  const live = porcini?.nav ? BigInt(porcini.nav) : undefined;
+  // It may be following another chain, such as the devnet, on the same port
+  const elsewhere = porcini && porcini.network !== p.conn.network;
+  const live = porcini?.nav && !elsewhere ? BigInt(porcini.nav) : undefined;
   const info: VaultInfo = {
     status: "ok",
     nav: (live ?? vault.datum.nav).toString(),
     navSource: live !== undefined ? "porcini" : "last-settle",
-    navNote: live !== undefined ? null : porcini ? (porcini.problem ?? "Porcini has no NAV.") : "Porcini isn't running.",
+    navNote:
+      live !== undefined
+        ? null
+        : elsewhere
+          ? "Porcini is running on another network."
+          : porcini
+            ? (porcini.problem ?? "Porcini has no NAV.")
+            : "Porcini isn't running.",
     totalShares: vault.datum.totalShares.toString(),
     cash: vault.cash.toString(),
     paused: vault.paused,
