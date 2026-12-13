@@ -83,6 +83,8 @@ export type SessionConfig = {
   /** Now, in POSIX ms. */
   clock: () => bigint;
   horizonMs?: bigint;
+  /** When the latest block was made, in POSIX ms: for networks where that can be a while ago. */
+  tip?: () => Promise<bigint>;
 };
 
 type Built = { toTransaction(): Promise<Transaction.Transaction> };
@@ -148,6 +150,7 @@ export async function openVault(c: SessionConfig) {
     state: await state(),
     clock: c.clock(),
     horizonMs: c.horizonMs,
+    tip: await c.tip?.(),
   });
   const managerToken = () => findDeskToken(read, desk, v.tokens.manager, "manager");
   const adminToken = () => findDeskToken(read, desk, v.tokens.admin, "admin");

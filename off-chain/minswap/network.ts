@@ -32,6 +32,9 @@ export type MinswapNetwork = "devnet" | "preprod" | "mainnet";
 
 export const DEVNET_DIR = fileURLToPath(new URL("./deployed/devnet/", import.meta.url));
 
+/** What we deployed or made on a network: gitignored, and one folder for each. */
+export const deployedDir = (network: MinswapNetwork) => fileURLToPath(new URL(`./deployed/${network}/`, import.meta.url));
+
 export type OutRef = { txHash: string; outputIndex: number };
 
 /** The `<name>TxId` keys of a references.json ("<txHash>#<index>"). */

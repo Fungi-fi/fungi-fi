@@ -142,8 +142,11 @@ minswap-script-wallet *args: _install
 #                       --yes: without asking)
 #   just vault scenario [deposit] [invest] [withdraw] [runaway] [return] [--trend up|down] [--timeout 20]
 #                       (users and traders do something, and the vault should react: needs Porcini and the keeper)
+#
+# Not with `npx tsx`: that one kills the program if it's busy when Ctrl-C comes, and the
+# keeper has to wait for a transaction that is on its way.
 vault *args: _install
-    npx tsx vault/cli.ts {{args}}
+    node --import tsx vault/cli.ts {{args}}
 
 # Swap on a Minswap DEX V2 pool (spec/minswap-swap.md): a SwapExactIn order that a
 # batcher fills, the same order/batch path as liquidity. Fill it with

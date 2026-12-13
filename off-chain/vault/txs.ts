@@ -43,6 +43,7 @@ import { addValues, subtractValue } from "../minswap/script-owner.js";
 import type { MinswapDeployment } from "../minswap/scripts.js";
 import {
   addressFromPlutus,
+  BATCH_VALIDITY_MS,
   batchValidity,
   buildStakeRegistrationTx,
   decodeOrders,
@@ -148,11 +149,16 @@ async function feeInput(wallet: Wallet, exclude: readonly UTxO.UTxO[] = []): Pro
 }
 
 /** A validity range of which the scripts see the start as exactly `now`. */
-export function actionValidity(wallet: Pick<Wallet, "chain">, params: ParamsDatum, clock: bigint, horizonMs?: bigint) {
+export function actionValidity(wallet: Pick<Wallet, "chain">, params: ParamsDatum, at: Pick<VaultCtx, "clock" | "horizonMs" | "tip">) {
   const { zeroTime, slotLength } = wallet.chain.slotConfig;
   const slot = BigInt(slotLength);
   const align = (t: bigint) => zeroTime + floorDiv(t - zeroTime, slot) * slot;
-  const range = batchValidity(clock, horizonMs);
+  const range = batchValidity(at.clock, at.horizonMs);
+  if (at.tip !== undefined && at.tip < range.from) {
+    range.from = at.tip;
+    const longest = at.tip + BATCH_VALIDITY_MS;
+    if (range.to > longest) range.to = longest;
+  }
   const now = align(range.from);
   const widest = now + params.maxRangeWidth;
   return { now, from: now, to: align(range.to < widest ? range.to : widest) };
@@ -264,6 +270,8 @@ export type VaultCtx = {
   clock: bigint;
   /** How far ahead the chain can tell the time (forecastHorizonMs). */
   horizonMs?: bigint;
+  /** When the latest block was made, where that can be a while ago: no range may start after it. */
+  tip?: bigint;
 };
 
 const giveBack = (tx: TxBuilder, u: UTxO.UTxO) =>
@@ -461,7 +469,7 @@ export async function buildRebalanceTx(
 ) {
   const { wallet, scripts, refs, state } = ctx;
   const { datum: params } = state.params;
-  const validity = actionValidity(wallet, params, ctx.clock, ctx.horizonMs);
+  const validity = actionValidity(wallet, params, ctx);
   const isManager = p.manager !== undefined;
   if (!isManager && validity.now <= state.vault.datum.lastActivity + params.escapeTimeout) {
     throw new Error("the manager was active too recently for anyone else to do this");
@@ -586,7 +594,7 @@ export async function buildCancelDexTx(
   const { wallet, scripts, refs, state } = ctx;
   if (p.orders.length === 0) throw new Error("no orders to cancel");
   const { datum: params } = state.params;
-  const validity = actionValidity(wallet, params, ctx.clock, ctx.horizonMs);
+  const validity = actionValidity(wallet, params, ctx);
   if (!p.manager && validity.now <= state.vault.datum.lastActivity + params.escapeTimeout) {
     throw new Error("the manager was active too recently for anyone else to do this");
   }
@@ -689,7 +697,7 @@ export async function buildSettleTx(
   const { datum: params } = state.params;
   const { datum: old, value } = state.vault;
   if (old.pending.length > 0) throw new Error(`${old.pending.length} order(s) in flight: collect or cancel them first`);
-  const validity = actionValidity(wallet, params, ctx.clock, ctx.horizonMs);
+  const validity = actionValidity(wallet, params, ctx);
   const holdings = valueHoldings(value, scripts.tokens.vault, p.pools, params);
   const held = holdings.map((h) => p.pools.get(h.pool.index)!);
   checkFresh(held, params, validity.now);
@@ -798,7 +806,7 @@ export async function buildExitTx(ctx: VaultCtx, shares: bigint) {
   const { wallet, scripts, refs, state } = ctx;
   const { datum: params } = state.params;
   const { datum: old, value } = state.vault;
-  const validity = actionValidity(wallet, params, ctx.clock, ctx.horizonMs);
+  const validity = actionValidity(wallet, params, ctx);
   if (validity.now <= old.lastActivity + params.escapeTimeout) {
     throw new Error(`the manager is active: exits are only possible ${params.escapeTimeout / 1000n} s after its latest transaction`);
   }

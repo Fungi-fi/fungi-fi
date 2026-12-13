@@ -22,9 +22,10 @@ const CHAINS = { preview, preprod, mainnet } as const;
 const NETWORK_IDS = { preview: 0, preprod: 0, mainnet: 1 } as const;
 export type Network = keyof typeof CHAINS;
 
-// Demeter's Blockfrost-compatible API, authenticated by the key in the hostname.
-const demeterUrl = (network: Network, apiKey: string) =>
-  `https://${apiKey}.cardano-${network}.blockfrost-m1.demeter.run/api/v0`;
+// The public networks' APIs. Both take the key in the `project_id` header, so that it
+// never shows in a URL, which errors print.
+const blockfrostUrl = (network: Network) => `https://cardano-${network}.blockfrost.io/api/v0`;
+const demeterUrl = (network: Network) => `https://cardano-${network}.blockfrost-m1.dmtr.host/api/v0`;
 
 // How this project reaches the chain. The choice is driven entirely by the
 // shared ../.env, which is the cardano-init interface contract's connection
@@ -34,11 +35,12 @@ const demeterUrl = (network: Network, apiKey: string) =>
 //     Blockfrost-compatible API, so we point Evolution's Blockfrost provider at
 //     it; no API key is needed, and the devnet's faucet
 //     (YACI_ADMIN_URL) can fund wallets.
-//   • INDEXER_URL absent → Demeter's Blockfrost-compatible API, which needs
-//     DEMETER_API_KEY.
+//   • INDEXER_URL absent → blockfrost.io if BLOCKFROST_PROJECT_ID is set (it closes
+//     preprod on 2026-12-30, and mainnet on 2027-01-31), else Demeter's
+//     Blockfrost-compatible API, which needs DEMETER_API_KEY.
 export type ProviderConfig =
   | { kind: "yaci"; baseUrl: string; adminUrl?: string }
-  | { kind: "blockfrost"; baseUrl: string; projectId: string };
+  | { kind: "blockfrost"; name: "Blockfrost" | "Demeter"; baseUrl: string; projectId: string };
 
 export type GiftCardEnv = {
   network: Network;
@@ -58,8 +60,8 @@ export type EnvResult =
  * already set in `process.env`.
  *
  * Connecting to a local devnet (INDEXER_URL set): requires MNEMONIC.
- * Connecting to Demeter (INDEXER_URL absent): requires DEMETER_API_KEY and
- * MNEMONIC. CARDANO_NETWORK is optional (preview | preprod | mainnet;
+ * Connecting to a public network (INDEXER_URL absent): requires
+ * BLOCKFROST_PROJECT_ID or DEMETER_API_KEY, and MNEMONIC. CARDANO_NETWORK is optional (preview | preprod | mainnet;
  * default preview).
  */
 export function loadEnv(
@@ -77,7 +79,7 @@ export function loadEnv(
   if (!(network in CHAINS))
     missing.push("CARDANO_NETWORK (one of preview|preprod|mainnet)");
 
-  // The connection seam: a local devnet (INDEXER_URL) wins over Demeter.
+  // The connection seam: a local devnet (INDEXER_URL) wins over the public networks.
   let provider: ProviderConfig;
   if (indexerUrl) {
     const adminUrl = (process.env.YACI_ADMIN_URL ?? "").trim();
@@ -92,14 +94,17 @@ export function loadEnv(
       adminUrl: adminUrl || undefined,
     };
   } else {
+    const at = network in CHAINS ? network : "preview";
+    const projectId = (process.env.BLOCKFROST_PROJECT_ID ?? "").trim();
     const apiKey = (process.env.DEMETER_API_KEY ?? "").trim();
-    if (!apiKey) missing.push("DEMETER_API_KEY (or start a local devnet: INDEXER_URL)");
-    provider = {
-      kind: "blockfrost",
-      baseUrl: demeterUrl(network in CHAINS ? network : "preview", apiKey),
-      // Demeter authenticates by hostname; the project_id header is ignored.
-      projectId: apiKey,
-    };
+    if (projectId) {
+      // A project's id starts with its network, and works on no other.
+      if (!projectId.startsWith(at)) missing.push(`a BLOCKFROST_PROJECT_ID for ${at} (this one is for another network)`);
+      provider = { kind: "blockfrost", name: "Blockfrost", baseUrl: blockfrostUrl(at), projectId };
+    } else {
+      if (!apiKey) missing.push("BLOCKFROST_PROJECT_ID or DEMETER_API_KEY (or start a local devnet: INDEXER_URL)");
+      provider = { kind: "blockfrost", name: "Demeter", baseUrl: demeterUrl(at), projectId: apiKey };
+    }
   }
 
   // A signing wallet is needed in both modes.
@@ -171,6 +176,21 @@ export async function forecastHorizonMs(env: Pick<GiftCardEnv, "provider">): Pro
   if (!r.ok) throw new Error(`Fetching devnet genesis failed: HTTP ${r.status}`);
   const g = (await r.json()) as { securityParam: number; activeSlotsCoeff: number; slotLength: number };
   return BigInt(Math.ceil((3 * g.securityParam) / g.activeSlotsCoeff)) * BigInt(Math.round(g.slotLength * 1000));
+}
+
+/**
+ * When the latest block was made, in POSIX ms. A node refuses a transaction whose validity
+ * starts after its latest block, and on the public networks that can be minutes ago.
+ */
+export async function latestBlockTimeMs(provider: ProviderConfig): Promise<bigint> {
+  const r = await fetch(`${provider.baseUrl.replace(/\/+$/, "")}/blocks/latest`, {
+    headers: provider.kind === "blockfrost" ? { project_id: provider.projectId } : {},
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!r.ok) throw new Error(`reading the latest block failed: HTTP ${r.status}`);
+  const { time } = (await r.json()) as { time?: unknown };
+  if (typeof time !== "number" || !Number.isInteger(time)) throw new Error("the latest block has no time");
+  return BigInt(time) * 1000n;
 }
 
 /**
@@ -286,7 +306,7 @@ export function installYaciStoreFetchShim(): void {
  *
  * Async because the Yaci path fetches the devnet's live genesis to build a
  * matching `Chain` (and installs the Yaci Store response shim). The public
- * Demeter path uses the static network chain and resolves immediately.
+ * path uses the static network chain and resolves immediately.
  */
 export async function createProviderClient(
   env: Pick<GiftCardEnv, "network" | "provider">,
@@ -322,7 +342,7 @@ export async function createClient(env: GiftCardEnv): Promise<Client.SigningClie
 }
 
 /**
- * Wire up a provider (Yaci devnet or Demeter, per the environment), a
+ * Wire up a provider (Yaci devnet or a public network, per the environment), a
  * mnemonic-backed wallet, and a GiftCardContract. The contract uses the
  * blueprint bundled at build time. Backend convenience; a frontend builds its
  * own client (a provider, then `.withCip30(...)`) and constructs
@@ -348,7 +368,7 @@ export async function walletAddress(client: Client.SigningClient): Promise<strin
 
 /**
  * On a local Yaci devnet, fund an address from the built-in faucet so a fresh
- * wallet has something to spend. No-op on Demeter (use a pre-funded wallet
+ * wallet has something to spend. No-op on public networks (use a pre-funded wallet
  * there). Requires YACI_ADMIN_URL to have been published to ../.env by the
  * devnet's `just dev`. `ada` is the amount in **ADA** (Yaci's topup unit).
  */

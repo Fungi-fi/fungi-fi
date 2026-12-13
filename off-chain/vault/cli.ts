@@ -1,4 +1,4 @@
-// The vault on the devnet, trading on its Minswap (spec/vault.md).
+// The vault, trading on Minswap: on the devnet, or on preprod (spec/vault.md).
 //
 //   npx tsx vault/cli.ts <command> …   (from off-chain/; or `just vault …`)
 //
@@ -36,7 +36,11 @@
 // the vault (or the user) has. --dry-run builds and evaluates the first transaction, and
 // doesn't submit it.
 //
-// Devnet only: its oracle is a wallet, and the contracts aren't audited.
+// On preprod nothing is sent without --submit, except by the keeper, which asks each time.
+// Pools are named by their token there, <policyId>.<nameHex>, and `setup` needs --pools.
+// Minswap's own batchers fill the orders: `batch` waits for them. No `flow` or `scenario`.
+//
+// Never mainnet: its oracle is a wallet, and the contracts aren't audited.
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -44,15 +48,15 @@ import { fileURLToPath } from "node:url";
 
 import { Address, Assets, Transaction, TransactionHash, type Client } from "@evolution-sdk/evolution";
 
-import { argParser, setupMinswap } from "../minswap/cli-common.js";
+import { argParser, parseAsset, setupMinswap } from "../minswap/cli-common.js";
 import type { Asset } from "../minswap/data.js";
 import type { Value } from "../minswap/liquidity.js";
-import { DEVNET_DIR, fetchReferenceScripts } from "../minswap/network.js";
+import { deployedDir, DEVNET_DIR, fetchReferenceScripts } from "../minswap/network.js";
 import { ADA, lpAssetName, unitOf } from "../minswap/pool.js";
 import { protocolAccount } from "../minswap/script-owner.js";
 import { loadLedger, loadProjectBlueprint, loadTokenConfig, PROJECT_BLUEPRINT } from "../minswap/test-tokens.js";
 import { findPool, signAndSubmitTx } from "../minswap/txs.js";
-import { topupOnDevnet } from "../src/node.js";
+import { latestBlockTimeMs, topupOnDevnet } from "../src/node.js";
 import { defaultParams } from "./config.js";
 import type { ParamsDatum, Rational } from "./data.js";
 import { runFlow } from "./flow.js";
@@ -76,7 +80,6 @@ import { deskAddress, readVault, refOf, runsWith } from "./txs.js";
 
 type Wallet = Client.SigningClient;
 
-const STATE = `${DEVNET_DIR}vault.json`;
 /** What deploy.ts and this keep about the vault of this chain. */
 type State = {
   /** The UTxO that the one-shot policy, so every script, comes from. */
@@ -119,7 +122,8 @@ function usage(msg?: string): never {
 
 const argv = process.argv.slice(2);
 const { flag, has } = argParser(argv);
-const dryRun = has("dry-run");
+const dryRunFlag = has("dry-run");
+const submitFlag = has("submit");
 const opts = {
   pools: flag("pools"),
   pool: flag("pool"),
@@ -173,14 +177,21 @@ const line = (name: string, value: unknown) => console.log(`${name.padEnd(14)}${
 // ---------- the chain ----------
 
 const { env, network, loaded, d, networkId, horizonMs, read, walletFor } = await setupMinswap(usage);
-if (network !== "devnet") usage(`the vault's commands are for the devnet only (this is ${network})`);
+if (network !== "devnet" && network !== "preprod") usage(`the vault's commands are for the devnet and preprod only (this is ${network})`);
+const onDevnet = network === "devnet";
+if (!onDevnet && (command === "flow" || command === "scenario")) usage(`${command} is for the devnet only: it needs our own batcher and traders`);
+if (!onDevnet && opts.yes) usage("--yes is for the devnet only: the keeper has no limit of its own on how much it trades");
+/** The keeper asks about each transaction, so it needs no --submit. */
+const dryRun = dryRunFlag || (!onDevnet && !submitFlag && command !== "keeper");
+const STATE_DIR = onDevnet ? DEVNET_DIR : deployedDir(network);
+const STATE = `${STATE_DIR}vault.json`;
 const project = loadProjectBlueprint();
 if (!project) usage(`${PROJECT_BLUEPRINT} is missing: build the on-chain component first (just build)`);
 
 const manager = walletFor(protocolAccount());
 const loadState = (): State | undefined => (existsSync(STATE) ? (JSON.parse(readFileSync(STATE, "utf8")) as State) : undefined);
 const saveState = (s: State) => {
-  mkdirSync(DEVNET_DIR, { recursive: true });
+  mkdirSync(STATE_DIR, { recursive: true });
   writeFileSync(STATE, `${JSON.stringify(s, null, 2)}\n`);
 };
 
@@ -190,30 +201,49 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Wait until the indexer shows a transaction: what it spent is gone, and some of what it
  * made is there (not all: someone may have spent an output already).
  */
-async function awaitIndexer(tx: Transaction.Transaction, txHash: string, wallet: Wallet) {
+async function awaitIndexer(tx: Transaction.Transaction, txHash: string, wallet: Wallet, everyMs = 500, timeoutMs = 30_000): Promise<boolean> {
   const places = new Map([[Address.toBech32(await wallet.address()), await wallet.address()]]);
   for (const o of tx.body.outputs) places.set(Address.toBech32(o.address as Address.Address), o.address as Address.Address);
   const spent = new Set(tx.body.inputs.map(refOf));
-  for (let i = 0; i < 60; i++) {
-    const utxos = (await Promise.all([...places.values()].map((a) => read.getUtxos(a)))).flat();
-    if (!utxos.some((u) => spent.has(refOf(u))) && utxos.some((u) => TransactionHash.toHex(u.transactionId) === txHash)) return;
-    await sleep(500);
+  for (let i = 0; i < timeoutMs / everyMs; i++) {
+    try {
+      const utxos = (await Promise.all([...places.values()].map((a) => read.getUtxos(a)))).flat();
+      if (!utxos.some((u) => spent.has(refOf(u))) && utxos.some((u) => TransactionHash.toHex(u.transactionId) === txHash)) return true;
+    } catch (e) {
+      // It was sent, so one failed look is no reason to stop: a public API may refuse a few
+      if (onDevnet) throw e;
+    }
+    await sleep(everyMs);
   }
-  console.warn("the indexer doesn't show this transaction after 30 s: going on");
+  return false;
+}
+
+/**
+ * On a public network, the addresses say it first: Demeter may take up to 10 minutes to find
+ * a transaction by its hash. Blocks can be minutes apart.
+ */
+async function awaitPublic(tx: Transaction.Transaction, txHash: string, wallet: Wallet) {
+  if (!(await awaitIndexer(tx, txHash, wallet, 5_000, 600_000))) {
+    throw new Error(`${txHash} isn't on chain after 10 minutes. It may still get there: look it up before you send anything else`);
+  }
+  // Demeter's answers can be 20 s old, each on its own
+  if (env.provider.kind === "blockfrost" && env.provider.name === "Demeter") await sleep(20_000);
 }
 
 const submit: Submit = async (label, wallet, tx) => {
   if (dryRun) {
     const r = receiptOf(label, "", Transaction.toCBORBytes(tx).length, tx);
     console.log(`${label}: fee ${ada(r.fee)}, ${r.size} bytes unsigned, ${r.mem} mem, ${r.steps} steps`);
-    console.log("dry run: not submitted");
+    console.log(`dry run: not submitted${dryRunFlag ? "" : `. With --submit, it's sent to ${network}`}`);
     process.exit(0);
   }
   const hash = await signAndSubmitTx(wallet, tx);
   const txHash = TransactionHash.toHex(hash);
   process.stdout.write(`${label}: ${txHash} … `);
-  await read.awaitTx(hash, 1_000, 120_000);
-  await awaitIndexer(tx, txHash, wallet);
+  if (onDevnet) {
+    await read.awaitTx(hash, 1_000, 120_000);
+    if (!(await awaitIndexer(tx, txHash, wallet))) console.warn("the indexer doesn't show this transaction after 30 s: going on");
+  } else await awaitPublic(tx, txHash, wallet);
   const r = receiptOf(label, txHash, Transaction.toCBORBytes(tx).length, tx);
   console.log(`confirmed (fee ${ada(r.fee)}${r.mem > 0n ? `, ${r.mem} mem, ${r.steps} steps` : ""})`);
   const state = loadState();
@@ -223,8 +253,13 @@ const submit: Submit = async (label, wallet, tx) => {
 
 // ---------- pools by name ----------
 
-const ledger = loadLedger();
+const ledger = onDevnet ? loadLedger() : undefined;
 function tokenOf(label: string): Asset {
+  if (!onDevnet) {
+    const asset = parseAsset(label, usage);
+    if (asset.policyId === "") usage("name a pool by its token: each is a pool with Ada");
+    return asset;
+  }
   const spec = loadTokenConfig().tokens.find((t) => t.label === label);
   const policyId = spec && ledger?.tokens[String(spec.index)]?.policyId;
   if (!policyId) usage(`${label} isn't a test token of this devnet (just minswap-tokens list)`);
@@ -244,6 +279,7 @@ const config = async (seed: string): Promise<SessionConfig> => ({
   submit,
   clock: () => BigInt(Date.now()),
   horizonMs,
+  tip: onDevnet ? undefined : () => latestBlockTimeMs(env.provider),
 });
 
 const isLive = async (c: SessionConfig) =>
@@ -252,6 +288,7 @@ const isLive = async (c: SessionConfig) =>
 async function topUp(wallet: Wallet, needed: bigint) {
   const has = (await wallet.getWalletUtxos()).reduce((s, u) => s + Assets.lovelaceOf(u.assets), 0n);
   if (has >= needed) return;
+  if (!onDevnet) usage(`the wallet has ${ada(has)}, and needs ${ada(needed)}: send it the rest from the ${network} faucet, to ${Address.toBech32(await wallet.address())}`);
   if (dryRun) usage(`the wallet has ${ada(has)}, and needs ${ada(needed)}: run it without --dry-run, so that the faucet can pay`);
   const address = Address.toBech32(await wallet.address());
   const amount = Number((needed - has) / 1_000_000n) + 100;
@@ -274,13 +311,14 @@ async function setup() {
   if (!live) {
     // Nothing on this chain: a first run, a devnet that was reset, rebuilt contracts, or
     // a genesis that failed. Any UTxO will do as the seed.
+    if (!onDevnet && !opts.pools) usage("setup needs --pools <policyId>.<nameHex>,… here: the token of each Ada pool on Minswap");
     const labels = (opts.pools ?? "TKN0,TKN1").split(",");
     if (new Set(labels).size !== labels.length) usage("--pools has the same pool twice");
     const tokens = labels.map(tokenOf);
     const prices: Rational[] = [];
     for (const [i, token] of tokens.entries()) {
       const pool = await findPool(read, d, lpAssetName(ADA, token));
-      if (!pool) usage(`there is no ADA/${labels[i]} pool on this devnet (just minswap pools)`);
+      if (!pool) usage(`there is no ADA/${labels[i]} pool on ${onDevnet ? "this devnet (just minswap pools)" : network}`);
       prices.push({ num: pool!.view.datum.reserveA, den: pool!.view.datum.reserveB });
     }
     await topUp(manager, seedAda + 300_000_000n);
@@ -333,7 +371,7 @@ async function recordOnChain({ scripts }: SessionConfig) {
 
 async function open(review?: Review) {
   const state = loadState();
-  if (!state) usage("there is no vault on this devnet yet: run `just vault setup`");
+  if (!state) usage(`there is no vault on ${onDevnet ? "this devnet" : network} yet: run \`just vault setup\``);
   const c = { ...(await config(state!.seed)), review };
   if (!(await isLive(c))) {
     usage(
@@ -416,7 +454,7 @@ async function send() {
   const { plan } = await s.rebalance(actions, {
     options: { ...(opts.killable && { killable: true }), ...(slippageBps !== undefined && { slippageBps }) },
   });
-  console.log(`${plan.orders.length} order(s) on Minswap. Fill them with \`just vault batch\`, and then \`just vault collect\`.`);
+  console.log(`${plan.orders.length} order(s) on Minswap. ${onDevnet ? "Fill them with" : "Minswap's batchers fill them: wait with"} \`just vault batch\`, and then \`just vault collect\`.`);
 }
 
 /** Signs as a user; gets Ada from the faucet if it has too little. */
@@ -519,7 +557,7 @@ async function askPorcini(): Promise<unknown> {
   return body;
 }
 
-/** Ctrl-C or SIGTERM stops, and a second one exits at once. npx passes the first on again, so that one doesn't count. */
+/** Ctrl-C or SIGTERM stops, and a second one exits at once. `just` or npx may pass the first on again, so that one doesn't count. */
 function onInterrupt(message: string, stop: () => void) {
   let first: number | undefined;
   const interrupted = () => {
@@ -538,7 +576,8 @@ function onInterrupt(message: string, stop: () => void) {
 async function keeper() {
   if (dryRun) usage("the keeper has no --dry-run: it shows each transaction, and sends nothing without a yes");
   if (!opts.yes && !process.stdin.isTTY) usage("the keeper asks before each transaction, so it has to run in a terminal (or agree to all of them with --yes)");
-  const everyMs = Number(scaled(opts.every ?? "15", 1_000n, "--every"));
+  // Each look is a dozen requests or more, and public APIs count them
+  const everyMs = Number(scaled(opts.every ?? (onDevnet ? "15" : "60"), 1_000n, "--every"));
   if (everyMs < 1_000) usage("--every takes a second or more");
 
   let stop = false;
@@ -554,7 +593,7 @@ async function keeper() {
     ask: opts.yes ? agree : askOnTerminal,
     log: (l) => {
       console.log(l);
-      if (l.startsWith("wait:")) console.log("  on the devnet, the trading simulator fills the orders, or `just vault batch` in another terminal");
+      if (onDevnet && l.startsWith("wait:")) console.log("  on the devnet, the trading simulator fills the orders, or `just vault batch` in another terminal");
     },
     sleep: (ms) =>
       new Promise((resolve) => {
@@ -669,6 +708,19 @@ async function scenario() {
   process.exit(results.length === scenes.length && results.every((r) => r.ok) ? 0 : 1);
 }
 
+/** Only Minswap's batchers can fill orders on a public network. Preprod's took 26 s at the median, and 151 s at most. */
+async function waitForBatchers() {
+  const s = await open();
+  const until = Date.now() + 600_000;
+  for (let left = -1; ; await sleep(10_000)) {
+    const now = (await s.dexOrders()).length;
+    if (now === 0) return console.log("the vault has no order waiting on Minswap: take in the results with `just vault collect`");
+    if (now !== left) console.log(`${now} order(s) waiting for Minswap's batchers`);
+    left = now;
+    if (Date.now() > until) usage("not filled after 10 minutes: the pool may not be able to meet their minimum. `just vault cancel` takes them back");
+  }
+}
+
 const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
   keeper,
   scenario,
@@ -718,6 +770,7 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
     await (await open()).updateParams(change);
   },
   async batch() {
+    if (!onDevnet) return waitForBatchers();
     const batcher = walletFor(BATCHER_ACCOUNT);
     await topUp(batcher, 100_000_000n);
     const done = await (await open()).batch(batcher);
