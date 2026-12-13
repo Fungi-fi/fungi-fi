@@ -15,6 +15,7 @@ It is a development/testing tool, never deployed, which is why it fills the
 |---|---|
 | `just test` | **Self-contained.** Spins up a throwaway devnet, runs the integration test against it, then tears it down — one command, no `just dev` first. If `yaci-devkit` isn't installed, it skips and passes (so CI without it stays green). |
 | `just dev` | Start a **persistent** devnet (for iterating on transactions with the off-chain `create`/`redeem`) and write its connection details into `../.env`. Long-running — Ctrl-C to stop. |
+| `just full` | Start a **new** devnet with everything on it, and run it ([below](#everything-at-once)). Long-running — Ctrl-C stops all of it. |
 | `just clean` | Stop the devnet and clear the connection details from `../.env`. |
 | `just build` | No-op (a devnet has nothing to build). |
 
@@ -22,6 +23,47 @@ It is a development/testing tool, never deployed, which is why it fills the
 wait until the chain is advancing and the faucet can fund an address → run
 `integration.test.mjs` → always tear down). `just dev` is only for interactive
 work where you want a devnet to stay up.
+
+> **Every `yaci-devkit` command first kills the devnet that is running**, even
+> `yaci-devkit --version`. So does `just test`, and with it the project's `just test`
+> and `just test-integration`.
+
+## Everything at once
+
+```bash
+just -f devnet/Justfile full     # from the project root
+```
+
+One command, in one terminal (`scripts/full.mjs`):
+
+1. builds the contracts;
+2. starts a new chain, and waits until it makes blocks and the faucet works;
+3. funds the wallets, deploys Minswap, mints the test tokens, creates the 16 pools and
+   hands tokens to the 15 traders;
+4. deploys the vault, and a first user (account 5) orders a deposit;
+5. runs Porcini at its fast pace, the keeper, and simulated trading on the vault's pools.
+
+**The keeper agrees to everything that Porcini decides** (`vault keeper --yes`,
+[`spec/vault.md`](../spec/vault.md#without-anyone-there)). The vault invests once Porcini has
+seen the pools for a few minutes.
+
+| Option | Default | |
+|---|---|---|
+| `--pools` | `TKN0,TKN1,TKN2,TKN3` | The ADA pools with trading, which are also the vault's. At most 10 |
+| `--rate` | 40 | Orders per minute, on all of them together |
+| `--deposit` | 10000 | The user's deposit in ADA, next to the vault's own 1,000. 0: none |
+| `--replace` | | Don't ask before a running devnet is replaced |
+
+- **What was there before is kept, but no longer used.** The records of the last chain
+  (`off-chain/minswap/deployed/devnet/`) and Porcini's database go to
+  `off-chain/minswap/deployed/backup-<time>/`. The chain itself is replaced.
+- **Ctrl-C** stops the keeper, lets the traders finish their orders, and stops the rest. A
+  second one stops at once. The chain can't be continued after that.
+- If a step of the setup fails, or the chain stops, everything is stopped. Porcini or the
+  keeper may stop without the rest.
+- **Logs** are in `devnet/logs/full/`. While it runs, `just vault status`, `just vault
+  withdraw` and `just minswap-simulate status` work from another terminal, in `off-chain/`.
+  `just vault scenario` has its own traders, so run `just minswap-simulate stop` first.
 
 ## How off-chain connects to it
 

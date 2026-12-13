@@ -5,7 +5,7 @@
 #
 # Yaci DevKit is a dev/test kit, not deployable infrastructure: it runs a
 # private Cardano devnet (a local node + the Yaci Store indexer, which serves a
-# Blockfrost-compatible API at http://localhost:8080/api/v1/). Two entry points:
+# Blockfrost-compatible API at http://localhost:8080/api/v1/). Three entry points:
 #
 #   just test   SELF-CONTAINED: starts a throwaway devnet, runs the integration
 #               test against it, then tears it down — all in one command, no
@@ -15,6 +15,11 @@
 #               create/redeem) and write its connection details into ../.env
 #               (INDEXER_URL / INDEXER_PORT / YACI_ADMIN_URL). Off-chain
 #               components read those and connect automatically.
+#   just full   a new devnet with Minswap, the vault, Porcini, an automatic
+#               keeper and simulated traders on it, all running.
+#
+# EVERY yaci-devkit command, even `yaci-devkit --version`, first kills the devnet that
+# is running. So does `just test`, here and at the project root.
 
 build:
     @echo "Nothing to build — Yaci DevKit is a runtime devnet."
@@ -38,6 +43,16 @@ dev:
     node scripts/set-env.mjs
     @echo "Starting Yaci DevKit devnet (Ctrl-C to stop) ..."
     yaci-devkit up --enable-yaci-store
+
+# A NEW devnet with everything on it, running, from one command: it funds the
+# wallets, deploys Minswap, mints and hands out the test tokens, creates the pools,
+# deploys the vault, and then runs Porcini, the keeper (which agrees to everything that
+# Porcini decides) and simulated traders. Long-running: Ctrl-C stops all of it, and the
+# chain is gone then. See ./README.md.
+#   just full [--replace] [--pools TKN0,TKN1,TKN2,TKN3] [--rate 40] [--deposit 10000]
+# A new devnet with Minswap, the vault, Porcini, an automatic keeper and traders, all running
+full *args:
+    @node scripts/full.mjs {{args}}
 
 # A devnet leaves nothing to build. `clean` stops a devnet if one is still
 # running and clears the connection details it published to ../.env. The npm
