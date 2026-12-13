@@ -1,0 +1,43 @@
+# Porcini component — Minswap V2 pool indexer (Evolution SDK, TypeScript)
+# Part of fungi-fi
+#
+# Polls the devnet's Minswap V2 pools every POLL_INTERVAL (default 5m), stores
+# each snapshot in SQLite and serves them over HTTP (see README.md). It reads
+# the shared ../.env (INDEXER_URL, YACI_ADMIN_URL) and the deployment that
+# `just -f off-chain/Justfile minswap all` writes; no code is shared.
+
+# Install dependencies only when needed (node_modules missing, or package.json
+# changed since the last install). Same pattern as off-chain/Justfile.
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+# Nothing is compiled (tsx runs the sources); build = typecheck.
+build: _install
+    @npm run --silent typecheck
+
+# Unit tests, plus the devnet integration test when INDEXER_URL is set (it
+# skips otherwise). The devnet component's `just test` runs this against its
+# ephemeral devnet.
+test: _install
+    @npm run --silent test
+
+# Wait for the devnet (`just -f devnet/Justfile dev`, in another terminal) to be
+# up and producing blocks, then start the server. Long-running: Ctrl-C to stop.
+dev: _install
+    @node scripts/wait-for-devnet.mjs
+    npm run --silent start
+
+# Start the server now, without waiting for the devnet (runs are recorded as
+# skipped until it is up).
+start: _install
+    npm run --silent start
+
+# Plain-text reports from the database (spec/porcini.md, "Scorecard and backtest"):
+#   just -f porcini/Justfile report pools
+#   just -f porcini/Justfile report backtest --ada 10000 --since 1h [--window 1h]
+#   just -f porcini/Justfile report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
+report *args: _install
+    @npx tsx src/report-cli.ts {{args}}
+
+clean:
+    @rm -rf node_modules

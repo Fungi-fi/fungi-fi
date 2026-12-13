@@ -57,3 +57,6 @@ against: if the code and the spec disagree, one of them is wrong.
   (trading fee, protocol fee sharing, dynamic fee), how fungi-fi measures the
   yield, the fee-admin transactions, and what mainnet's operators do
   (calibration).
+- [`porcini.md`](porcini.md): Porcini, the decision engine: exact Minswap
+  quotes, pool yield, the conservative allocation and rebalance rules, and the
+  vault's share and fee arithmetic for deposits and withdrawals.

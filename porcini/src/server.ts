@@ -1,0 +1,284 @@
+// HTTP API over the stored snapshots (node:http).
+//
+//   GET  /health                          config, connection, deployment, last/next run
+//   GET  /pools                           pools in the latest successful snapshot
+//   GET  /pools/:poolId                   one pool, latest state
+//   GET  /pools/:poolId/history?limit=N   one pool over time, newest first
+//   GET  /snapshots?limit=N               recent runs, including failed ones
+//   POST /refresh                         run a poll now (or join the one running)
+//
+// Decisions (spec/porcini.md). Amounts are base units (lovelace) unless named `ada`:
+//   GET  /pools/:poolId/quote/swap?direction=a-to-b|b-to-a&amountIn=&slippageBps=
+//   GET  /pools/:poolId/quote/deposit?amountA=&amountB=&slippageBps=
+//   GET  /pools/:poolId/quote/withdraw?lp=&slippageBps=
+//   GET  /pools/:poolId/quote/zap-out?lp=&want=a|b&slippageBps=
+//   GET  /pools/:poolId/yield?window=24h
+//   GET  /strategies/rank?window=24h
+//   GET  /strategies/allocate?ada=&window=24h
+//   GET  /vault/preview/deposit?amount=&totalShares=&nav=&highWaterMark=
+//   GET  /positions/report?poolId=&lp=&deposited=&since=   did a real position make money, and why
+//   GET  /backtest?ada=&since=&window=1h                    what following Porcini's advice at `since` did
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+import { readConnection, type Config } from "./config.js";
+import type { PoolRow, SnapshotRow, Store } from "./db.js";
+import { deploymentPath, loadDeployment } from "./deployment.js";
+import type { Poller } from "./poller.js";
+import { poolFromRow, quoteDeposit, quoteSwap, quoteWithdraw, quoteZapOut, type Pool } from "./quote.js";
+import { backtest, parseSince, positionReport } from "./scorecard.js";
+import { errorMessage } from "./snapshot.js";
+import { allocate, rankPools } from "./strategy.js";
+import { PRICE_SCALE, previewDeposit } from "./vault.js";
+import { parseWindow, poolYield } from "./yield.js";
+
+type Reply = { status: number; body: unknown };
+type Handler = (params: string[], url: URL) => Reply | Promise<Reply>;
+type Route = { method: "GET" | "POST"; pattern: RegExp; handler: Handler };
+
+const ok = (body: unknown): Reply => ({ status: 200, body });
+const notFound = (error: string): Reply => ({ status: 404, body: { error } });
+
+/** A request the caller got wrong: answered 400. */
+class BadRequest extends Error {}
+/** Something the caller named that isn't there: answered 404. */
+class NotFound extends Error {}
+
+function limitParam(url: URL, fallback: number, max = 1000): number {
+  const n = Number(url.searchParams.get("limit") ?? fallback);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, max) : fallback;
+}
+
+function bigParam(url: URL, name: string, fallback?: bigint): bigint {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === "") {
+    if (fallback !== undefined) return fallback;
+    throw new BadRequest(`missing ?${name}=`);
+  }
+  if (!/^\d+$/.test(raw)) throw new BadRequest(`?${name}= must be a whole number, got "${raw}"`);
+  return BigInt(raw);
+}
+
+function windowParam(url: URL): number {
+  try {
+    return parseWindow(url.searchParams.get("window"));
+  } catch (e) {
+    throw new BadRequest(errorMessage(e));
+  }
+}
+
+function sinceParam(url: URL): number {
+  const raw = url.searchParams.get("since");
+  if (!raw) throw new BadRequest("missing ?since= (an ISO time, or a duration ago like 30m, 2h)");
+  try {
+    return parseSince(raw);
+  } catch (e) {
+    throw new BadRequest(errorMessage(e));
+  }
+}
+
+/** A real position's entry: the first snapshot at or after `since` (the deposit is in the pool by then). */
+export const entryRow = (history: PoolRow[], sinceMs: number) =>
+  history.filter((r) => Date.parse(r.takenAt) >= sinceMs).sort((a, b) => Date.parse(a.takenAt) - Date.parse(b.takenAt))[0];
+
+/** Run a quote: its refusals ("too small", "whole pool"…) are the caller's to fix. */
+function quoting<T>(f: () => T): T {
+  try {
+    return f();
+  } catch (e) {
+    throw new BadRequest(errorMessage(e));
+  }
+}
+
+/** Rows per pool read for a yield: a week of 5-minute polls, with room to spare. */
+const HISTORY_ROWS = 5000;
+
+export function makeRoutes(opts: { config: Config; store: Store; poller: Poller<SnapshotRow> }): Route[] {
+  const { config, store, poller } = opts;
+
+  const latestPool = (raw: string): { row: PoolRow; pool: Pool } => {
+    const id = raw.toLowerCase();
+    const row = store.latestPools().pools.find((p) => p.poolId === id || p.lpUnit === id);
+    if (!row) throw new NotFound(`pool ${id} is not in the latest snapshot`);
+    return { row, pool: poolFromRow(row) };
+  };
+  const slippage = (url: URL) => ({ slippageBps: bigParam(url, "slippageBps", 100n) });
+  const rank = (url: URL) => {
+    const windowMs = windowParam(url);
+    const yields = store.latestPools().pools.map((p) => poolYield(store.poolHistory(p.poolId, HISTORY_ROWS), windowMs));
+    return rankPools(yields);
+  };
+
+  return [
+    {
+      method: "GET",
+      pattern: /^\/health$/,
+      handler: () => {
+        let deployment: unknown;
+        try {
+          const d = loadDeployment(config.projectDir);
+          deployment = d
+            ? { status: "found", path: d.path, lpPolicyId: d.lpPolicyId, poolNftUnit: d.poolNftUnit, poolAddresses: d.poolAddresses }
+            : { status: "missing", path: deploymentPath(config.projectDir) };
+        } catch (e) {
+          deployment = { status: "invalid", error: errorMessage(e) };
+        }
+        return ok({
+          pollIntervalMs: config.pollIntervalMs,
+          connection: readConnection(config),
+          deployment,
+          polling: poller.running,
+          lastRun: store.latestSnapshot(),
+          lastSuccessfulRun: store.latestSnapshot("ok"),
+          nextRunAt: poller.nextRunAt?.toISOString() ?? null,
+        });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/pools$/,
+      handler: () => ok(store.latestPools()),
+    },
+    {
+      method: "GET",
+      pattern: /^\/pools\/([0-9a-fA-F]+)$/,
+      handler: ([raw]) => {
+        const id = raw!.toLowerCase();
+        const pool = store.latestPools().pools.find((p) => p.poolId === id || p.lpUnit === id);
+        return pool ? ok(pool) : notFound(`pool ${id} is not in the latest snapshot`);
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/pools\/([0-9a-fA-F]+)\/history$/,
+      handler: ([id], url) => {
+        const history = store.poolHistory(id!, limitParam(url, 100));
+        return history.length ? ok(history) : notFound(`no history for pool ${id}`);
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/snapshots$/,
+      handler: (_, url) => ok(store.snapshots(limitParam(url, 50))),
+    },
+    {
+      method: "POST",
+      pattern: /^\/refresh$/,
+      handler: async () => ok(await poller.trigger()),
+    },
+    {
+      method: "GET",
+      pattern: /^\/pools\/([0-9a-fA-F]+)\/quote\/(swap|deposit|withdraw|zap-out)$/,
+      handler: ([id, kind], url) => {
+        const { pool } = latestPool(id!);
+        const o = slippage(url);
+        switch (kind) {
+          case "swap": {
+            const dir = url.searchParams.get("direction") ?? "a-to-b";
+            if (dir !== "a-to-b" && dir !== "b-to-a") throw new BadRequest(`?direction= must be a-to-b or b-to-a`);
+            const amountIn = bigParam(url, "amountIn");
+            return ok(quoting(() => quoteSwap(pool, dir === "a-to-b", amountIn, o)));
+          }
+          case "deposit": {
+            const [a, b] = [bigParam(url, "amountA", 0n), bigParam(url, "amountB", 0n)];
+            return ok(quoting(() => quoteDeposit(pool, a, b, o)));
+          }
+          case "withdraw": {
+            const lp = bigParam(url, "lp");
+            return ok(quoting(() => quoteWithdraw(pool, lp, o)));
+          }
+          default: {
+            const want = url.searchParams.get("want") ?? "a";
+            if (want !== "a" && want !== "b") throw new BadRequest(`?want= must be a or b`);
+            const lp = bigParam(url, "lp");
+            return ok(quoting(() => quoteZapOut(pool, want === "b", lp, o)));
+          }
+        }
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/pools\/([0-9a-fA-F]+)\/yield$/,
+      handler: ([raw], url) => {
+        const { row } = latestPool(raw!);
+        const r = poolYield(store.poolHistory(row.poolId, HISTORY_ROWS), windowParam(url));
+        return ok(r.ok ? r.yield : { poolId: row.poolId, yield: null, reason: r.reason });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/strategies\/rank$/,
+      handler: (_, url) => ok(rank(url)),
+    },
+    {
+      method: "GET",
+      pattern: /^\/strategies\/allocate$/,
+      handler: (_, url) => ok(allocate(bigParam(url, "ada") * 1_000_000n, rank(url))),
+    },
+    {
+      method: "GET",
+      pattern: /^\/vault\/preview\/deposit$/,
+      handler: (_, url) => {
+        const state = { totalShares: bigParam(url, "totalShares", 0n), highWaterMark: bigParam(url, "highWaterMark", PRICE_SCALE) };
+        const [nav, amount] = [bigParam(url, "nav", 0n), bigParam(url, "amount")];
+        return ok(quoting(() => previewDeposit(state, nav, amount)));
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/positions\/report$/,
+      handler: (_, url) => {
+        const poolId = url.searchParams.get("poolId");
+        if (!poolId) throw new BadRequest("missing ?poolId=");
+        const { row } = latestPool(poolId);
+        const [lp, deposited] = [bigParam(url, "lp"), bigParam(url, "deposited")];
+        const since = sinceParam(url);
+        const history = store.poolHistory(row.poolId, HISTORY_ROWS);
+        const entry = entryRow(history, since);
+        if (!entry) throw new BadRequest(`no snapshot of pool ${row.poolId} at or after ${new Date(since).toISOString()}`);
+        return ok(quoting(() => positionReport({ pool: poolFromRow(entry), at: entry.takenAt }, { pool: poolFromRow(row), at: row.takenAt }, lp, deposited)));
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/backtest$/,
+      handler: (_, url) => {
+        const rows = new Map(store.latestPools().pools.map((p) => [p.poolId, store.poolHistory(p.poolId, HISTORY_ROWS)]));
+        return ok(backtest(rows, bigParam(url, "ada") * 1_000_000n, sinceParam(url), windowParam(url)));
+      },
+    },
+  ];
+}
+
+/** JSON with bigints as strings, as the rest of the API serves them. */
+export const toJson = (body: unknown) => JSON.stringify(body, (_, v) => (typeof v === "bigint" ? v.toString() : v));
+
+/** Find and run the route for a request. Exported for tests. */
+export async function dispatch(routes: Route[], method: string, rawUrl: string): Promise<Reply> {
+  const url = new URL(rawUrl, "http://localhost");
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const matching = routes.filter((r) => r.pattern.test(path));
+  if (matching.length === 0) return notFound("not found");
+  const route = matching.find((r) => r.method === method);
+  if (!route) return { status: 405, body: { error: `method ${method} not allowed` } };
+  try {
+    return await route.handler(route.pattern.exec(path)!.slice(1), url);
+  } catch (e) {
+    if (e instanceof BadRequest) return { status: 400, body: { error: e.message } };
+    if (e instanceof NotFound) return notFound(e.message);
+    return { status: 500, body: { error: errorMessage(e) } };
+  }
+}
+
+export function startServer(opts: { config: Config; store: Store; poller: Poller<SnapshotRow> }): Promise<Server> {
+  const routes = makeRoutes(opts);
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    void dispatch(routes, req.method ?? "GET", req.url ?? "/").then(({ status, body }) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(toJson(body));
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.config.port, () => resolve(server));
+  });
+}

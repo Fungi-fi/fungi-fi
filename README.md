@@ -12,6 +12,7 @@ fungi-fi/
 ├── off-chain/                  # Evolution SDK (TypeScript)
 ├── infra/                      # Infrastructure services
 ├── devnet/                     # Yaci DevKit (TypeScript)
+├── porcini/                    # Minswap V2 pool indexer (TypeScript)
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
 ├── spec/                       # Protocol specification (plain Markdown)
 └── README.md
@@ -56,6 +57,17 @@ The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test
 ```bash
 just test-integration
 ```
+
+## Porcini: Minswap pool indexer
+
+The `porcini/` directory polls the devnet's Minswap V2 liquidity pools (default every 5 minutes, set with `POLL_INTERVAL`), stores the snapshots in SQLite and serves them over HTTP (`/pools`, `/pools/:id/history`, `/health`, …). Start it after the devnet, in a second terminal. It waits for the devnet to come up:
+
+```bash
+just -f devnet/Justfile dev        # terminal 1
+just -f porcini/Justfile dev       # terminal 2
+```
+
+`just test` runs its unit tests, and `just test-integration` runs its devnet test. See [`porcini/README.md`](porcini/README.md).
 
 ## Network
 
