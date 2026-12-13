@@ -81,9 +81,11 @@ import {
   netAssetValue,
   planFill,
   planRebalance,
+  takeIn,
   valueHoldings,
   type DexAction,
   type Fill,
+  type HoldingValue,
   type OrderOptions,
   type PricedPool,
 } from "./plan.js";
@@ -317,6 +319,12 @@ export const vaultIdentity = (v: VaultScripts) => ({
   dexOwner: { type: "Script" as const, hash: v.hashes.dexOwner },
 });
 
+/** Whether the params let these scripts run the vault, and not those of another build. */
+export const runsWith = (v: VaultScripts, params: ParamsDatum) => {
+  const { actions, dexOwner } = vaultIdentity(v);
+  return params.actions.join() === actions.join() && params.dexOwner?.type === "Script" && params.dexOwner.hash === dexOwner.hash;
+};
+
 /** The Ada that carries a token with its datum. */
 const TOKEN_ADA = 3_000_000n;
 
@@ -377,8 +385,8 @@ export async function buildGenesisTx(
  * the certificate that needs no witness, so none of them runs. Sign and submit it with
  * `signAndSubmitTx`.
  */
-export const buildRegisterTx = (wallet: Wallet, v: VaultScripts) =>
-  buildStakeRegistrationTx(wallet, WITHDRAW_SCRIPTS.map((name) => v.hashes[name]));
+export const buildRegisterTx = (wallet: Wallet, v: VaultScripts, names: typeof WITHDRAW_SCRIPTS | (typeof WITHDRAW_SCRIPTS)[number][] = WITHDRAW_SCRIPTS) =>
+  buildStakeRegistrationTx(wallet, names.map((name) => v.hashes[name]));
 
 // ---------------------------------------------------------------------------
 // Prices (devnet)
@@ -429,7 +437,8 @@ export const vaultDexOrders = (d: MinswapDeployment, v: VaultScripts, utxos: rea
  * Without `manager`, anyone can collect once the manager has been gone for
  * `escape_timeout`.
  *
- * Reference:  params; for each order, its pool and price feed; `vault`, `rebalance`
+ * Reference:  params; the pool and price feed of each order, and to pay the fee, of
+ *             each asset that the vault holds; `vault`, `rebalance`
  * Inputs:     the vault, the returns, the manager's token, the wallet's
  * Withdrawal: 0 from `rebalance`
  * Outputs:    the DEX orders, the vault, the manager's token, the treasury's fee, change
@@ -443,6 +452,11 @@ export async function buildRebalanceTx(
     manager?: UTxO.UTxO;
     /** Also take in what completes no order. */
     donations?: boolean;
+    /**
+     * Every pool that the vault will hold something of, to pay the performance fee. If
+     * it's left out, or a price can't be used, no fee is paid: it stays due.
+     */
+    held?: ReadonlyMap<number, LivePool>;
   },
 ) {
   const { wallet, scripts, refs, state } = ctx;
@@ -464,23 +478,41 @@ export async function buildRebalanceTx(
     .map((utxo, i) => ({ utxo, value: valueOf(utxo), order: matches[i] }))
     .filter((r) => r.order !== undefined || p.donations);
 
-  const plan = planRebalance({
-    params,
-    datum: state.vault.datum,
-    value: state.vault.value,
-    returned,
-    actions: p.actions,
-    pools: p.pools,
-    options: p.options,
-    now: isManager ? validity.now : undefined,
-  });
+  const planWith = (holdings?: readonly HoldingValue[]) =>
+    planRebalance({
+      params,
+      datum: state.vault.datum,
+      value: state.vault.value,
+      returned,
+      actions: p.actions,
+      pools: p.pools,
+      options: p.options,
+      holdings,
+      now: isManager ? validity.now : undefined,
+    });
+  let plan = planWith();
+  let holdings: HoldingValue[] | undefined;
+  let feeLeft: string | undefined;
+  const { collected, received } = takeIn(state.vault.value, returned, state.vault.datum);
+  if (p.held && received > 0n) {
+    try {
+      const valued = valueHoldings(collected, scripts.tokens.vault, p.held, params);
+      checkFresh(valued.map((h) => p.held!.get(h.pool.index)!), params, validity.now);
+      const withFee = planWith(valued);
+      // Valuing costs more, and is only needed to pay
+      if (withFee.fee > 0n) [plan, holdings] = [withFee, valued];
+    } catch (e) {
+      feeLeft = (e as Error).message;
+    }
+  }
 
   const fee = await feeInput(wallet);
   const inputs = [state.vault.utxo, ...returned.map((r) => r.utxo), ...(p.manager ? [p.manager] : []), fee];
   const ins = positions(inputs, "inputs");
   const sentTo = plan.orders.map((o) => p.pools.get(o.pool.index)!);
+  const valuedAt = (holdings ?? []).map((h) => p.held!.get(h.pool.index)!);
   const references = positions(
-    [state.params.utxo, refs.vault, refs.rebalance, ...sentTo.flatMap((x) => [x.poolUtxo, x.oracleUtxo])],
+    [state.params.utxo, refs.vault, refs.rebalance, ...[...sentTo, ...valuedAt].flatMap((x) => [x.poolUtxo, x.oracleUtxo])],
     "reference inputs",
   );
   const paramsRef = references.of(state.params.utxo);
@@ -512,6 +544,12 @@ export async function buildRebalanceTx(
         oracleRef: references.of(sentTo[i]!.oracleUtxo),
         position: o.position,
       })),
+      valuations: holdings?.map((h, i) => ({
+        poolIdx: h.pool.index,
+        poolRef: references.of(valuedAt[i]!.poolUtxo),
+        oracleRef: references.of(valuedAt[i]!.oracleUtxo),
+        value: h.value,
+      })),
     }),
   );
   for (const o of plan.orders) {
@@ -531,7 +569,7 @@ export async function buildRebalanceTx(
       autoMinUtxo: true, // the wallet adds what is missing
     });
   }
-  return { built: await buildExact(tx, inputs), plan, collected: returned.length };
+  return { built: await buildExact(tx, inputs), plan, collected: returned.length, feeLeft };
 }
 
 /**

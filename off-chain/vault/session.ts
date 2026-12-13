@@ -7,12 +7,13 @@ import {
   buildBatchTx,
   findGlobalSetting,
   findPool,
+  fromAssets,
   walletKeyHash,
   type BatchPlan,
 } from "../minswap/txs.js";
 import type { ParamsDatum, Rational, UserOrder } from "./data.js";
-import { DEFAULT_ORDER_OPTIONS, type DexAction, type OrderOptions } from "./plan.js";
-import type { VaultScripts } from "./scripts.js";
+import { DEFAULT_ORDER_OPTIONS, poolsHeld, type DexAction, type OrderOptions } from "./plan.js";
+import type { VaultScripts, WITHDRAW_SCRIPTS } from "./scripts.js";
 import {
   buildCancelDexTx,
   buildCancelOrderTx,
@@ -32,6 +33,7 @@ import {
   readUserOrders,
   readVault,
   vaultDexOrders,
+  vaultIdentity,
   vaultRefGroups,
   type VaultCtx,
   type VaultRefs,
@@ -96,8 +98,8 @@ function requireRefs(refs: Partial<VaultRefs>): VaultRefs {
 }
 
 /** Register the scripts that run by withdrawing. Once: the chain refuses a second time. */
-export const registerVault = async (c: Pick<SessionConfig, "manager" | "scripts" | "submit">) =>
-  c.submit("register the withdrawal scripts", c.manager, await buildRegisterTx(c.manager, c.scripts));
+export const registerVault = async (c: Pick<SessionConfig, "manager" | "scripts" | "submit">, names?: (typeof WITHDRAW_SCRIPTS)[number][]) =>
+  c.submit(`register the withdrawal scripts${names ? `: ${names.join(", ")}` : ""}`, c.manager, await buildRegisterTx(c.manager, c.scripts, names));
 
 // ---------------------------------------------------------------------------
 // Operations
@@ -146,7 +148,12 @@ export async function openVault(c: SessionConfig) {
       o: { options?: Partial<OrderOptions>; as?: Wallet; donations?: boolean } = {},
     ) {
       const wallet = o.as ?? manager;
-      const r = await buildRebalanceTx(await ctx(wallet), {
+      const x = await ctx(wallet);
+      const { vault, returns, params } = x.state;
+      // Only the manager pays the performance fee, so that others never need the prices.
+      const held = new Set([vault.utxo, ...returns].flatMap((u) => poolsHeld(fromAssets(u.assets), params.datum)));
+      const r = await buildRebalanceTx(x, {
+        held: o.as ? undefined : await pools([...held]),
         actions,
         pools: await pools(actions.map((a) => a.pool)),
         options: { ...DEFAULT_ORDER_OPTIONS, ...o.options },
@@ -224,6 +231,18 @@ export async function openVault(c: SessionConfig) {
     async exit(user: Wallet, shares: bigint) {
       const r = await buildExitTx(await ctx(user), shares);
       return { ...r, receipt: await run("exit", user, r.built) };
+    },
+
+    /** Let the scripts of a new build run the vault, instead of those that did. */
+    async upgrade() {
+      const { actions, dexOwner } = vaultIdentity(v);
+      const old = (await state()).params.datum.dexOwner;
+      // `dexOwner` is the only one that can cancel the orders that name it
+      if (old?.type === "Script" && old.hash !== dexOwner.hash && (await dexOrders()).length > 0) {
+        throw new Error("the vault has orders on Minswap that only the old scripts can cancel: have them filled first");
+      }
+      const built = await buildUpdateParamsTx(await ctx(manager), await adminToken(), { ...(await state()).params.datum, actions, dexOwner });
+      return run("upgrade the scripts", manager, built);
     },
 
     async updateParams(change: Partial<ParamsDatum>) {

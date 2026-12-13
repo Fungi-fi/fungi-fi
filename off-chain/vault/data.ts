@@ -295,12 +295,17 @@ export const UNIT = Data.constr(0n, []);
 
 export type DexOrderOut = { poolIdx: number; poolRef: number; oracleRef: number; position: bigint };
 
+export type Valuation = { poolIdx: number; poolRef: number; oracleRef: number; value: bigint };
+const valuations = (vs: readonly Valuation[]) => Data.list(vs.map((v) => ints([v.poolIdx, v.poolRef, v.oracleRef, v.value])));
+
 export const rebalanceRedeemer = (r: {
   indices: Indices;
   managerIn?: number;
   treasuryOut: number;
   returns: readonly number[];
   orders: readonly DexOrderOut[];
+  /** What the vault holds, to pay the performance fee. Without it, no fee is paid. */
+  valuations?: readonly Valuation[];
 }) =>
   Data.list([
     indices(r.indices),
@@ -308,15 +313,14 @@ export const rebalanceRedeemer = (r: {
     Data.int(BigInt(r.treasuryOut)),
     ints(r.returns),
     Data.list(r.orders.map((o) => ints([o.poolIdx, o.poolRef, o.oracleRef, o.position]))),
+    option(r.valuations && valuations(r.valuations)),
   ]);
-
-export type Valuation = { poolIdx: number; poolRef: number; oracleRef: number; value: bigint };
 
 export const settleRedeemer = (r: { indices: Indices; managerIn: number; valuations: readonly Valuation[] }) =>
   Data.list([
     indices(r.indices),
     Data.int(BigInt(r.managerIn)),
-    Data.list(r.valuations.map((v) => ints([v.poolIdx, v.poolRef, v.oracleRef, v.value]))),
+    valuations(r.valuations),
   ]);
 
 export const exitRedeemer = (r: { indices: Indices; shares: bigint }) =>

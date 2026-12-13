@@ -72,18 +72,14 @@ export const unrealisedFee = (invested: bigint, cost: bigint, perfFee: Rational)
   invested > cost ? ceilDiv((invested - cost) * perfFee.num, perfFee.den) : 0n;
 
 /**
- * What trading does to the fee, the value invested and its cost (fees.realise).
- * `received` is the Ada that came back minus what had been sent.
+ * The fee for trading, and the new cost (fees.realise). `received` is the Ada that came
+ * back minus what had been sent, and `remaining` what everything else is worth now.
  */
-export function realise(invested: bigint, cost: bigint, received: bigint, perfFee: Rational) {
-  if (received <= 0n) return { fee: 0n, invested: invested - received, cost: cost - received };
-  const sold = received < invested ? received : invested;
-  const earnings = invested > cost && invested > 0n ? floorDiv(sold * (invested - cost), invested) : 0n;
-  return {
-    fee: floorDiv(earnings * perfFee.num, perfFee.den),
-    invested: invested - sold,
-    cost: cost - received + earnings,
-  };
+export function realise(remaining: bigint, cost: bigint, received: bigint, perfFee: Rational) {
+  const total = remaining + received;
+  if (received <= 0n || total <= cost) return { fee: 0n, cost: cost - received };
+  const earnings = (received * (total - cost)) / total;
+  return { fee: (earnings * perfFee.num) / perfFee.den, cost: cost - received + earnings };
 }
 
 /** Shares for a deposit, and lovelace for a withdrawal, both rounded down. */

@@ -2,7 +2,8 @@
 //
 //   npx tsx vault/cli.ts <command> …   (from off-chain/; or `just vault …`)
 //
-// Setup, once for each chain (and it goes on where it stopped):
+// Setup, once for each chain (it goes on where it stopped, and after a new build of the
+// contracts it upgrades the vault, if only the scripts that run it have changed):
 //   setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes 15] [--new]
 //
 // Everything at once, with a check after each step:
@@ -47,9 +48,9 @@ import { defaultParams } from "./config.js";
 import type { ParamsDatum, Rational } from "./data.js";
 import { runFlow } from "./flow.js";
 import type { DexAction } from "./plan.js";
-import { deriveVault } from "./scripts.js";
+import { deriveVault, WITHDRAW_SCRIPTS } from "./scripts.js";
 import { createVault, openVault, publishVaultRefs, receiptOf, registerVault, type SessionConfig, type Submit } from "./session.js";
-import { refOf } from "./txs.js";
+import { readVault, refOf, runsWith } from "./txs.js";
 
 type Wallet = Client.SigningClient;
 
@@ -61,7 +62,8 @@ type State = {
   /** Hash of the vault's script, to notice that the contracts were rebuilt. */
   vault: string;
   pools: string[];
-  registered?: string;
+  /** The scripts registered for withdrawals. In older files, the transaction that did it. */
+  registered?: string[] | string;
   txs: { label: string; txHash: string; at: string }[];
 };
 
@@ -256,10 +258,17 @@ async function setup() {
 
   await publishVaultRefs(c!);
   state = loadState()!;
-  if (!state.registered) {
-    const { txHash } = await registerVault(c!);
-    saveState({ ...loadState()!, registered: txHash });
+  const s = await openVault(c!);
+  const { datum } = (await s.state()).params;
+  const running = [...datum.actions, ...(datum.dexOwner ? [datum.dexOwner.hash] : [])];
+  const registered = typeof state.registered === "string" ? running : (state.registered ?? []);
+  const { hashes } = c!.scripts;
+  const missing = WITHDRAW_SCRIPTS.filter((name) => !registered.includes(hashes[name]));
+  if (missing.length > 0) {
+    await registerVault(c!, missing);
+    saveState({ ...loadState()!, registered: [...registered, ...missing.map((name) => hashes[name])] });
   }
+  if (!runsWith(c!.scripts, datum)) await s.upgrade();
   await status();
 }
 
@@ -273,6 +282,9 @@ async function open() {
         ? "the vault of vault.json isn't on this chain (was the devnet reset?): run `just vault setup`"
         : "the contracts were rebuilt since the vault was made, so it has other scripts: run `just vault setup` for a new one",
     );
+  }
+  if (!runsWith(c.scripts, (await readVault(read, c.scripts)).params.datum)) {
+    usage("the contracts were rebuilt since the vault was made: run `just vault setup`, which lets the new scripts run the same vault");
   }
   return openVault(c);
 }
@@ -387,8 +399,9 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
     await (await open()).publishPrices(decimal(opts.times ?? "1", "--times"));
   },
   async collect() {
-    const { plan, collected } = await (await open()).rebalance([], { as: asAnyone(), donations: opts.donations });
+    const { plan, collected, feeLeft } = await (await open()).rebalance([], { as: asAnyone(), donations: opts.donations });
     console.log(`collected ${collected} output(s); performance fee ${ada(plan.fee)}`);
+    if (feeLeft) console.log(`the fee couldn't be worked out, so if there is one it's left for a later sale: ${feeLeft}`);
   },
   async cancel() {
     const { orders } = await (await open()).cancelDex(asAnyone());

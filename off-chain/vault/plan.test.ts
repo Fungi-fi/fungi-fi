@@ -53,9 +53,11 @@ describe("maths", () => {
   // The cases of the on-chain tests of fees.ak are there; these only fix the signs.
   it("realise takes the fee on the part of the earnings that was sold", () => {
     const tenth: Rational = { num: 1n, den: 10n };
-    expect(realise(0n, 0n, -200n, tenth)).toEqual({ fee: 0n, invested: 200n, cost: 200n });
-    expect(realise(300n, 200n, 150n, tenth)).toEqual({ fee: 5n, invested: 150n, cost: 100n });
-    expect(realise(100n, 200n, 50n, tenth)).toEqual({ fee: 0n, invested: 50n, cost: 150n });
+    expect(realise(200n, 0n, -200n, tenth)).toEqual({ fee: 0n, cost: 200n });
+    expect(realise(150n, 200n, 150n, tenth)).toEqual({ fee: 5n, cost: 100n });
+    expect(realise(50n, 200n, 50n, tenth)).toEqual({ fee: 0n, cost: 150n });
+    expect(realise(0n, 200n, 300n, tenth)).toEqual({ fee: 10n, cost: 0n });
+    expect(realise(0n, 200n, 150n, tenth)).toEqual({ fee: 0n, cost: 50n });
     expect(unrealisedFee(205n, 200n, tenth)).toBe(1n);
   });
 

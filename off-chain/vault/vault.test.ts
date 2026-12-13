@@ -89,21 +89,77 @@ describe.skipIf(!parts)("the vault on Minswap", () => {
     for (const t of w.receipts) expect(t.size).toBeLessThan(16_384);
   }, TIMEOUT);
 
-  it("pays the performance fee to the treasury when it sells at a profit", async () => {
-    const w = await makeWorld(parts!, { params: { maxOracleDev: { num: 1n, den: 1n } } });
-    const lp = await lpUnit(w, 0);
-    await roundTrip(w, [{ type: "zap-in", pool: 0, amount: 300n * ADA }]);
-    // Ada lost 20% of its value against the token, says the oracle. `settle` marks the
-    // position up with that, so what is sold next has earnings.
-    await w.publishPrices({ num: 6n, den: 5n });
-    const marked = await w.settle();
-    expect(marked.datum.invested).toBeGreaterThan(marked.datum.cost);
+  describe("performance fee", () => {
+    /** A vault with liquidity, of which the token then gets 20% more expensive. */
+    const withProfit = async () => {
+      const w = await makeWorld(parts!, { params: { maxOracleDev: { num: 1n, den: 1n } } });
+      await roundTrip(w, [{ type: "zap-in", pool: 0, amount: 300n * ADA }]);
+      const before = (await w.state()).vault;
+      await w.movePrice(0, 5_000n * ADA);
+      await w.publishPrices();
+      return { w, lp: await lpUnit(w, 0), before };
+    };
+    it("is 10% of what was really earned, once everything is sold", async () => {
+      const { w, lp, before } = await withProfit();
+      const { collected } = await roundTrip(w, [{ type: "zap-out", pool: 0, amount: await held(w, lp) }]);
+      // 1,000 Ada at first, and nothing but Ada now
+      const earned = lovelace(collected.plan.value) + collected.plan.fee - 1_000n * ADA;
+      expect(earned).toBeGreaterThan(0n);
+      expect(collected.plan.fee).toBe(earned / 10n);
+      expect(collected.plan.datum).toMatchObject({ invested: 0n, cost: 0n });
+      expect(before.datum.cost).toBe(302n * ADA);
+      expect((await w.settle()).nav).toBe(1_000n * ADA + earned - earned / 10n);
+    }, TIMEOUT);
 
-    await w.publishPrices();
-    const { collected } = await roundTrip(w, [{ type: "zap-out", pool: 0, amount: (await held(w, lp)) / 2n }]);
-    expect(collected.plan.fee).toBeGreaterThan(0n);
-    expect((await w.settle()).nav).toBeGreaterThan(0n);
-  }, TIMEOUT);
+    it("is the same in two sales, also if the first one couldn't pay it", async () => {
+      const fees: bigint[] = [];
+      for (const late of [false, true]) {
+        const { w, lp } = await withProfit();
+        const half = (await held(w, lp)) / 2n;
+        await w.rebalance([{ type: "zap-out", pool: 0, amount: half }]);
+        await w.batch(w.batcher);
+        if (late) w.chain.advance(3_700_000n); // the prices are too old by now
+        const first = await w.rebalance([]);
+        if (late) {
+          expect(first.feeLeft).toMatch(/Publish it again/);
+          expect(first.plan.fee).toBe(0n);
+          await w.publishPrices();
+        } else {
+          expect(first.plan.fee).toBeGreaterThan(0n);
+        }
+        const { collected } = await roundTrip(w, [{ type: "zap-out", pool: 0, amount: await held(w, lp) }]);
+        fees.push(first.plan.fee + collected.plan.fee);
+      }
+      expect(Number(fees[0]! - fees[1]!)).toBeLessThanOrEqual(1);
+      expect(Number(fees[0]! - fees[1]!)).toBeGreaterThanOrEqual(-1);
+    }, TIMEOUT);
+
+    it("isn't paid on a gain that is gone", async () => {
+      const w = await makeWorld(parts!, { params: { maxOracleDev: { num: 1n, den: 1n } } });
+      const lp = await lpUnit(w, 0);
+      await roundTrip(w, [{ type: "zap-in", pool: 0, amount: 300n * ADA }]);
+      // The oracle says that the token is worth 20% more, when the vault is settled...
+      await w.publishPrices({ num: 6n, den: 5n });
+      const marked = await w.settle();
+      expect(marked.datum.invested).toBeGreaterThan(marked.datum.cost);
+      // ... but no longer when it sells.
+      await w.publishPrices();
+      const { collected } = await roundTrip(w, [{ type: "zap-out", pool: 0, amount: (await held(w, lp)) / 2n }]);
+      expect(collected.plan.fee).toBe(0n);
+      expect(collected.feeLeft).toBeUndefined();
+    }, TIMEOUT);
+
+    it("never keeps anyone from recovering the orders", async () => {
+      const { w, lp } = await withProfit();
+      await w.rebalance([{ type: "zap-out", pool: 0, amount: await held(w, lp) }]);
+      await w.batch(w.batcher);
+      w.chain.advance(8_000_000n); // neither the manager nor the oracle are there
+      const { plan } = await w.rebalance([], { as: w.other });
+      expect(plan.fee).toBe(0n);
+      // All of the earnings are still due a fee
+      expect(plan.datum.cost).toBeLessThan(0n);
+    }, TIMEOUT);
+  });
 
   it("cancels orders on Minswap, and collects the refund", async () => {
     const w = await makeWorld(parts!);
@@ -149,7 +205,9 @@ describe.skipIf(!parts)("the vault on Minswap", () => {
     w.chain.seed({ address: w.scripts.addresses.vault, assets: Assets.fromLovelace(7n * ADA) });
     expect(await refusal(w.rebalance([]))).toMatch(/nothing to do/);
     const { plan } = await w.rebalance([], { donations: true });
-    expect(lovelace(plan.value)).toBe(1_007n * ADA);
+    // Nothing was paid for it, so all of it counts as earnings
+    expect(plan.fee).toBe((7n * ADA) / 10n);
+    expect(lovelace(plan.value)).toBe(1_007n * ADA - plan.fee);
   }, TIMEOUT);
 
   it("fills deposits and withdrawals at the value of its liquidity", async () => {

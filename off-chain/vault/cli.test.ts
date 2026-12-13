@@ -25,6 +25,13 @@ afterEach(() => {
 
 it.skipIf(!parts)("runs its commands one after the other", async () => {
   const m = await makeMinswap(parts!, pools);
+  // The contracts as they were before `rebalance` changed: the code of another script,
+  // which doesn't run before the upgrade.
+  const other = parts!.project.validators.find((v) => v.title.startsWith("tokens."))!;
+  let project = {
+    ...parts!.project,
+    validators: parts!.project.validators.map((v) => (v.title.startsWith("v2/rebalance.") ? { ...v, compiledCode: other.compiledCode } : v)),
+  };
   vi.doMock("../minswap/cli-common.js", async (original) => ({
     ...(await original<object>()),
     setupMinswap: async () => ({
@@ -45,6 +52,7 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   }));
   vi.doMock("../minswap/test-tokens.js", async (original) => ({
     ...(await original<object>()),
+    loadProjectBlueprint: () => project,
     loadLedger: () => ({ tokens: Object.fromEntries(pools.map((p, i) => [String(i), { policyId: p.token.policyId }])) }),
   }));
   vi.spyOn(Date, "now").mockImplementation(() => Number(m.chain.now));
@@ -78,7 +86,7 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
     expect(r, `${args.join(" ")}: ${r.out}`).toMatchObject({ code: 0 });
     return r.out;
   };
-  const saved = () => JSON.parse(readFileSync(join(dir, "vault.json"), "utf8")) as { txs: unknown[]; registered?: string };
+  const saved = () => JSON.parse(readFileSync(join(dir, "vault.json"), "utf8")) as { txs: { label: string }[]; registered?: string[] };
 
   expect((await cli("status")).out).toMatch(/no vault on this devnet yet/);
   const made = await ok("setup", "--escape-minutes", "2");
@@ -89,6 +97,18 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   const before = saved().txs.length;
   expect(await ok("setup")).toMatch(/on this chain already/);
   expect(saved().txs).toHaveLength(before);
+
+  // A new build of the contracts, of which only `rebalance` is different
+  project = parts!.project;
+  expect((await cli("status")).out).toMatch(/run `just vault setup`, which lets the new scripts/);
+  await ok("setup");
+  expect(saved().txs.slice(before).map((t) => t.label)).toEqual([
+    "reference scripts: rebalance",
+    "register the withdrawal scripts: rebalance",
+    "upgrade the scripts",
+  ]);
+  await ok("setup");
+  expect(saved().txs).toHaveLength(before + 3);
 
   await ok("flow");
   await ok("deposit", "100.5");

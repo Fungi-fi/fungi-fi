@@ -261,10 +261,18 @@ export function returnPositions(orders: readonly (number | undefined)[]): number
 export type RebalancePlan = {
   orders: PlannedOrder[];
   returns: number[];
+  /** Paid to the treasury. */
   fee: bigint;
   value: Value;
   datum: VaultDatum;
 };
+
+/** The vault's value with everything that came back, and the Ada in it less what was sent. */
+export function takeIn(value: Value, returned: readonly { value: Value }[], datum: Pick<VaultDatum, "pending">) {
+  const collected = addValues(value, ...returned.map((r) => r.value));
+  const sent = datum.pending.reduce((s, o) => s + get(o.sent, "lovelace"), 0n);
+  return { collected, received: get(collected, "lovelace") - get(value, "lovelace") - sent };
+}
 
 /**
  * @param returned what comes back, in input order, with the pending order each completes
@@ -278,6 +286,8 @@ export function planRebalance(p: {
   actions: readonly DexAction[];
   pools: ReadonlyMap<number, PricedPool>;
   options: OrderOptions;
+  /** What the vault holds once everything is collected, to pay the fee on what was sold. */
+  holdings?: readonly HoldingValue[];
   now?: bigint;
 }): RebalancePlan {
   const { params, datum } = p;
@@ -287,10 +297,12 @@ export function planRebalance(p: {
     throw new Error("every order in flight must be completed at once");
   }
 
-  const collected = addValues(p.value, ...p.returned.map((r) => r.value));
-  const sent = datum.pending.reduce((s, o) => s + get(o.sent, "lovelace"), 0n);
-  const received = get(collected, "lovelace") - get(p.value, "lovelace") - sent;
-  const { fee, invested, cost } = realise(datum.invested, datum.cost, received, params.perfFee);
+  const { collected, received } = takeIn(p.value, p.returned, datum);
+  const remaining = p.holdings?.reduce((s, h) => s + h.value, 0n);
+  // Without prices, no fee is paid: the earnings stay in the cost, for a later sale.
+  const { fee, cost } =
+    remaining === undefined ? { fee: 0n, cost: datum.cost - received } : realise(remaining, datum.cost, received, params.perfFee);
+  const invested = remaining ?? (received < datum.invested ? datum.invested - received : 0n);
 
   // The script wants at most one order for each pool, in the order of the params.
   const actions = [...p.actions].sort((x, y) => x.pool - y.pool);
