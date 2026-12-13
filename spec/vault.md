@@ -3,15 +3,16 @@
 > Specification of fungi-fi's vault: users deposit Ada for shares, and a manager
 > puts that Ada into Minswap DEX V2 pools. It replaces `txValidator`, the
 > always-succeeding stand-in of [`minswap-script-owner.md`](minswap-script-owner.md),
-> as the owner of Minswap orders. Code: `on-chain/validators/v2/`,
+> as the owner of Minswap orders. Code: `on-chain/validators/enoki/`,
 > `on-chain/validators/one_shot_token.ak`, `on-chain/lib/bonsai/`,
 > `on-chain/lib/minswap/types.ak`. Transactions: `off-chain/vault/`, for the
 > [devnet](#on-the-devnet).
 >
 > **Not audited, and not ready for mainnet.** See [Open points](#open-points).
 
-The validators come from `on-chain/fungi-fi/` (v2), which stays there as the
-original. [Changes](#changes-from-the-original) lists what is different here.
+The validators, in `on-chain/validators/enoki/`, come from v2 of an earlier Aiken port of
+Bonsai, which is no longer in this repo. [Changes](#changes-from-the-original) lists what
+is different here.
 
 ## Actors
 
@@ -39,13 +40,13 @@ check that exactly one of each was minted.
 
 | Script | Parameters | Role |
 |---|---|---|
-| `v2/params` | `ParamsST` | Holds `ParamsDatum`. The admin can change it, if it stays well formed |
-| `v2/vault` | `ParamsST` | Holds everything, and is the policy of the shares. Only checks that one of `params.actions` is withdrawn from |
-| `v2/settle` | `ParamsST`, `VaultST` | Action: values the vault, fills users' orders |
-| `v2/rebalance` | `ParamsST`, `VaultST` | Action: takes in what Minswap returned, sends orders |
-| `v2/exit` | `ParamsST`, `VaultST` | Action: burns shares for their part of every asset |
-| `v2/order` | hash of `settle` | Holds a user's order |
-| `v2/dex_owner` | `ParamsST`, `VaultST` | The canceller of DEX orders: a refund can only go to the vault |
+| `enoki/params` | `ParamsST` | Holds `ParamsDatum`. The admin can change it, if it stays well formed |
+| `enoki/vault` | `ParamsST` | Holds everything, and is the policy of the shares. Only checks that one of `params.actions` is withdrawn from |
+| `enoki/settle` | `ParamsST`, `VaultST` | Action: values the vault, fills users' orders |
+| `enoki/rebalance` | `ParamsST`, `VaultST` | Action: takes in what Minswap returned, sends orders |
+| `enoki/exit` | `ParamsST`, `VaultST` | Action: burns shares for their part of every asset |
+| `enoki/order` | hash of `settle` | Holds a user's order |
+| `enoki/dex_owner` | `ParamsST`, `VaultST` | The canceller of DEX orders: a refund can only go to the vault |
 
 `settle`, `rebalance`, `exit` and `dex_owner` run by withdrawing 0 from their reward
 address, so each has to be registered once. Actions have full control of the vault.
