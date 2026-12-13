@@ -3,7 +3,8 @@
 > Porcini decides where a fungi-fi vault's ADA should earn LP fees on Minswap
 > DEX V2, and how a user's deposit or withdrawal turns into Minswap orders. It
 > computes; it never signs or submits. Code: `porcini/src/` (`math.ts`,
-> `quote.ts`, `yield.ts`, `strategy.ts`, `vault.ts`), served by `server.ts`.
+> `quote.ts`, `yield.ts`, `strategy.ts`, `vault.ts`, `vault-state.ts`,
+> `decide.ts`), served by `server.ts`.
 
 ## Scope
 
@@ -11,12 +12,12 @@
 |---|---|
 | Exact Minswap quotes for swap, deposit, withdraw and zap-out | Build, sign or submit transactions |
 | Measures each pool's fee yield from its stored snapshots | Hold keys or funds |
-| Ranks pools, sizes allocations, decides when to move | Define the vault validator's datum or redeemer |
-| Vault share and fee arithmetic for deposits and withdrawals | |
+| Ranks pools, sizes allocations, decides when to move | Change the vault's params, such as its list of pools: that's the admin's |
+| Reads the vault, and decides what its manager should do next | Publish prices |
 
-Its output is a list of **actions**: `swap`, `deposit`, `withdraw` or `zap-out`, each with a pool and an exact quote. The vault's transaction code turns them into orders ([`minswap-script-owner.md`](minswap-script-owner.md)). Quote fields have the same names as the off-chain plans (`SwapPlan`, `DepositPlan`, `WithdrawPlan`, `ZapOutPlan` in `off-chain/minswap/liquidity.ts`), so an action can be placed as it is.
+Its output is the **decision** for the vault ([below](#decisions-decidets)): the next thing that the manager should do, with the amount of each trade. The [keeper](vault.md#the-keeper) in `off-chain/`, which has the manager's key, carries it out with the transactions of [`vault.md`](vault.md). Those quote each trade again from the pool, and the vault's scripts check it, so a wrong decision can cost fees and slippage within the vault's limits, and nothing else.
 
-Porcini reads chain data only through its own snapshots. It shares no code with `off-chain/` (AGENTS.md rule 5): `math.ts` is a port.
+Yields come from Porcini's own snapshots. Quotes and the vault are read from the chain. It shares no code with `off-chain/` (AGENTS.md rule 5): `math.ts` and `vault.ts` are ports. What it has to know is in two files that `off-chain/` writes: `script.json` for Minswap, and the `onChain` part of `vault.json` for the vault.
 
 ## Units and rounding
 
@@ -102,7 +103,7 @@ Eligible pools are ranked by `netApy`, highest first. Every pool is returned, an
 
 Input: the vault's deployable ADA (`capital`), and the ranked pools with their current states.
 
-1. **Reserve:** `deployable = capital − capital · cashReserveBps / 10000`.
+1. **Reserve:** `deployable = capital − capital · cashReserveBps / 10000`. For the vault, it's a part of the NAV instead ([Investing](#investing)).
 2. **Sizing:** walk the eligible pools in rank order. Each pool's size is `min(remaining, capital · maxVaultShareBps / 10000, 2·reserveA · maxPoolShareBps / 10000)`.
 3. **Shape:** deposit one-sided, `amountA = size` and `amountB = 0`. Minswap's deposit already swaps the optimal amount internally, in one order. Swapping first and then depositing balanced would cost a second batcher fee for at best the same LP.
 4. **Worth it?** Compute the cost of getting in and out:
@@ -110,64 +111,82 @@ Input: the vault's deployable ADA (`capital`), and the ranked pools with their c
    - `exitCost = orderCost + (positionValue(expectedLp) − zapOutToA(expectedLp))`
 
    The deposit goes ahead only if `size · netApy · horizonDays / 365 ≥ safetyFactor · (entryCost + exitCost)`.
-5. Anything not placed stays as ADA (`unallocated`), with the reason.
+5. If the vault wouldn't accept the deposit, the next pool gets the ADA.
+6. Anything not placed stays as ADA (`unallocated`), with the reason.
 
 ### Rebalance (`rebalance`)
 
 Input: the vault's positions (`poolId`, `lp`), and the ranked pools.
 
 - **Exit:** a position in a pool that is no longer eligible for reasons 1–2 (structure, depth) is zapped out to ADA unconditionally. A pool whose `netApy ≤ 0` is exited only if its expected loss over the horizon exceeds `safetyFactor · exitCost`.
-- **Move:** a position moves to the best eligible pool it isn't in only if `(netApy_best − netApy_current) · value · horizonDays / 365 ≥ safetyFactor · (exitCost + entryCost_best)`. The target is capped as in the allocation; any excess stays as ADA.
+- **Move:** a position moves to the best eligible pool it isn't in only if `(netApy_best − netApy_current) · value · horizonDays / 365 ≥ safetyFactor · (exitCost + entryCost_best)`. Only the part that fits under the target's caps is sold, and only that part counts. The target must also pass the allocation's own tests, otherwise what is sold would end up as ADA, or back where it came from.
 - A move is two actions: the zap-out, then a deposit marked `after` the zap-out's index. The deposit amount is the zap-out's `minimumReceive` less one order's overhead, so it is still affordable on the worst fill. The executor should re-quote it once the zap-out fills.
 
 **What entry and exit cost in practice.** A one-sided deposit swaps about half of itself inside the pool, and a zap-out swaps about half back. Each swap pays the trading fee and moves the price. For a 30,000 ADA position in a 5.28M-ADA pool at 0.3%, that is ≈ 0.58% of the position for the round trip. This is why positions are capped at 1% of a pool and moves need a clear gain.
 
-## Vault accounting (`vault.ts`)
+## The vault (`vault.ts`, `vault-state.ts`)
 
-The vault is a pooled fund. A user holds **shares**, and one share's value is `nav / totalShares`. The validator that stores the state is Rhys's ([`minswap-script-owner.md`](minswap-script-owner.md), "The vault"). This section fixes only the arithmetic.
+The vault's rules are those of [`vault.md`](vault.md), and the code follows `off-chain/vault/math.ts` and `plan.ts`. `vault.test.ts` and `vault-state.test.ts` have vectors made with the off-chain code.
 
-| State | Meaning |
+| What | How |
 |---|---|
-| `totalShares` | All shares outstanding |
-| `highWaterMark` | The highest share price, in lovelace per share × 10¹⁸, on which a performance fee has already been charged |
+| Where it is | `onChain` in `off-chain/minswap/deployed/devnet/vault.json`. Every `just vault` command that opens the vault keeps it right |
+| What is read | The params, the vault's datum and value, what Minswap returned, users' orders, the price feeds |
+| Value of LP tokens | `2·√(reserveA · reserveB · price) · lp / totalLiquidity`, at the oracle's price. The scorecard uses the spot price instead |
+| NAV | `cash + invested − perf_fee · (invested − cost)`, as the next `settle` would find it |
+| A deposit gets | `amount · totalShares / NAV` shares, rounded down |
+| A withdrawal gets | `shares · NAV / totalShares` lovelace, rounded down |
 
-`nav = cash + Σ positionValue(pool, lp).valueA`.
+**Who pays when a withdrawal forces a sale:** everyone who stays. The contract pays withdrawals at the NAV, which doesn't have the cost of selling. Porcini used to have another model (the withdrawer pays, and a fee above a high-water mark paid in new shares), which wasn't the contract's. Charging the withdrawer would take a change of the contract.
 
-### Fees (defaults are placeholders until agreed)
+**Prices.** The vault only accepts the oracle's price if it's recent and close to the pool's. If it isn't, the decision says so in `stalePrices`: the price has to be published again first. Porcini then works with the pool's own price, as if the oracle will agree. It counts a price as old at 90% of `oracle_max_age`, so that it's still good when the transaction arrives.
 
-| Fee | Default | Charged |
+## Decisions (`decide.ts`)
+
+The vault does one thing at a time: `settle` can't run while orders are in flight, and they are all collected at once. So a decision is only the **next step**. Once it's on chain, ask again. The first of these that applies:
+
+| Action | When | The manager runs |
 |---|---|---|
-| `performanceFeeBps` | 1,000 (10%) | On the rise in share price above the high-water mark, as new shares minted to the protocol |
-| `depositFeeBps` | 0 | From the deposit, before shares are minted |
-| `withdrawFeeBps` | 0 | From the payout |
+| `collect` | All the orders in flight are back, filled or refunded | `just vault collect` |
+| `cancel` | They aren't, 10 minutes after they were sent | `just vault cancel` |
+| `wait` | They aren't, yet | |
+| `raise-cash` | Withdrawals would leave less ADA than the floor, and there's liquidity to sell | `just vault send zap-out …` |
+| `settle` | Users' orders can be filled | `just vault settle` |
+| `send` | Positions to leave, otherwise ADA to invest | `just vault send …` |
+| `settle` | None of these, and the manager has been quiet for half of `escape_timeout`. Otherwise anyone could act in their place | `just vault settle` |
+| `hold` | Nothing to do | |
 
-**Accrual** (`accrue`), run before every deposit and withdrawal:
-1. If `price = nav · 10¹⁸ / totalShares` is above `highWaterMark`, then `fee = (price − highWaterMark) · totalShares · performanceFeeBps / (10000 · 10¹⁸)` lovelace.
-2. The protocol receives `feeShares = fee · totalShares / (nav − fee)` new shares.
-3. The high-water mark becomes the share price after those shares are minted.
+The keeper reads `vault`, `action`, `reason`, `stalePrices` and `trades` (`type`, `pool`, `poolId`, `amount`, `reason`), and refuses an answer that it doesn't know: change `parseDecision` in `off-chain/vault/keeper.ts` along with them.
 
-A share price at or below the high-water mark charges nothing. So a vault that lost money pays no fee until it has recovered.
+With the trades come a `reason`, and `notes` with what was considered and left, and why.
 
-### Deposit (`previewDeposit`)
+### Raising cash
 
-1. Accrue.
-2. `fee = amount · depositFeeBps / 10000`.
-3. `shares = net` if the vault is empty, otherwise `floor(net · totalShares / nav)`, where `net = amount − fee`.
+Each order takes 4 ADA along. A vault that paid out its last ADA couldn't sell anything, and whoever withdraws next would be stuck. So liquidity is sold **before** `settle` if it would leave less than the floor:
 
-The first deposit must be at least 10 ADA and sets the high-water mark to 10¹⁸ (1 lovelace per share). That minimum makes a share-price inflation attack (a tiny first deposit, then a donation) uneconomic.
+```
+floor = 5 ADA (the least that settle leaves) + 4 ADA for each position
+```
 
-The deposit lands as cash. The next allocation invests it.
+The pools that earn least go first, and only as much as is missing, counted at each order's minimum.
 
-### Withdraw (`previewWithdraw`)
+### Leaving
 
-A withdrawal of `s` shares takes a **pro-rata slice of everything** the vault holds, and the withdrawer bears the cost of turning it into ADA:
-1. Accrue.
-2. `cashPart = floor(cash · s / totalShares)`.
-3. For each position: `lp_i = floor(lp · s / totalShares)`, quoted as a zap-out to ADA.
-4. `gross = cashPart + Σ expectedOut_i − (orders · orderCost)`. `minimumGross` uses `minimumReceive` in place of `expectedOut`.
-5. `payout = gross − gross · withdrawFeeBps / 10000`.
+The rules of [Rebalance](#rebalance-rebalance), with two differences:
 
-The actions are the zap-outs. Because the slice is pro-rata and the withdrawer pays the conversion, the holders who stay keep exactly their share of the vault.
+- **A longer look.** A position is judged on its yield over 7 days (`exitWindowMs`), known for at least half of that. Over one day, a move of the price of 7% outweighs a fee yield of 15% a year, and the position would be sold and bought back.
+- **In parts.** The vault refuses to sell at more than `max_slippage` under the oracle's value. An order sells the most that passes with 0.2% to spare (`fillMarginBps`), so that a small move doesn't leave it waiting. The rest follows in the next rounds. A part under 240 ADA isn't worth its order, and waits for the pool and the oracle to agree better.
+
+### Investing
+
+The rules of [Allocation](#allocation-allocate), where:
+
+- only the pools of the vault's params count, if they're `active`;
+- the reserve is the larger of `cashReserveBps` and the vault's `min_buffer`, of the NAV;
+- the cap is the smaller of `maxVaultShareBps` and the pool's `max_weight`;
+- the NAV is the less favourable of the one now and the one of the latest `settle`, which is what the vault checks;
+- a pool is ranked by **the lower of its yields** over 1 and 7 days, once the latter is known. Otherwise one would buy what the other sells;
+- a pool is left out if the vault's `max_slippage` wouldn't let the position out again, which is the case when its fees are over about 1.6%.
 
 ## Scorecard and backtest (`scorecard.ts`)
 
@@ -209,8 +228,8 @@ Unallocated ADA counts as no gain and no loss. The stored pools don't contain th
 ## Invariants
 
 1. **Exactness.** Every quote equals what Minswap's validators compute for the same pool state (`math.ts` = `math.ak`, by test vectors).
-2. **No dilution.** A deposit never lowers the share price. A withdrawal leaves the remaining holders' cash and LP per share no lower than before (rounding stays in the vault).
-3. **Fees only on profit.** The performance fee is charged only on share-price gains above the high-water mark. Deposit and withdrawal fees are the only charges on principal, and default to zero.
+2. **The vault accepts it.** Nothing is decided that the vault's scripts would refuse in the state it was decided on, once the prices in `stalePrices` are published.
+3. **Users are never stuck for lack of ADA,** as long as there's liquidity that the vault's limits let out. The exception is a vault that already has less than 9 ADA: it needs a deposit, or a gift and `collect --donations`.
 4. **Conservative by default.** No action is proposed unless its expected gain over the horizon covers `safetyFactor` × its cost.
 5. **Read-only.** Porcini never signs or submits anything.
 6. **Reports add up.** `−entryCost + feesEarned + priceEffect − exitCost = profit`, exactly, in lovelace.
@@ -226,14 +245,21 @@ Unallocated ADA counts as no gain and no loss. The stored pools don't contain th
 | `GET /pools/:id/yield?window=24h` | yield |
 | `GET /strategies/rank?window=24h` | every pool, ranked, with reasons |
 | `GET /strategies/allocate?ada=&window=24h` | the actions for `ada` ADA of new capital |
-| `GET /vault/preview/deposit?amount=&totalShares=&nav=&highWaterMark=` | shares minted and fees |
+| `GET /vault` | the vault as it is on chain now |
+| `GET /vault/decision?window=24h&exitWindow=7d` | the decision, and the vault's UTxO that it's for |
+| `GET /vault/preview/deposit?amount=` | shares for that much lovelace |
+| `GET /vault/preview/withdraw?shares=` | lovelace for those shares, and whether liquidity has to be sold |
 | `GET /positions/report?poolId=&lp=&deposited=&since=` | position report |
 | `GET /backtest?ada=&since=&window=1h` | backtest |
 
-Bigints are returned as strings. Rebalance and withdrawal previews need the vault's positions, which will come from the vault's on-chain state once the validator exists. Until then they are library functions only.
+Bigints are returned as strings. The `/vault` routes answer 404 if there's no devnet or no vault. `just -f porcini/Justfile report vault` prints the same without the server, and the server logs the decision after each poll, when it changes.
 
 ## Not yet
 
 - Multi-hop or token/token pools. Only ADA/token pools are eligible.
 - Calibrated risk. The impermanent-loss penalty is a heuristic, and the strategy settings are first guesses to tune on the devnet with the simulator running.
-- Reading the vault's state from chain. It waits on the vault validator.
+- Carrying the decisions out unattended. [`just vault keeper`](vault.md#the-keeper) asks before each transaction.
+- Suggesting pools that the vault doesn't list. Porcini says nothing about them; only the admin can add one.
+- The token that `just vault send remove` leaves in the vault. Porcini counts it, but doesn't swap it.
+- Spam. `settle` fills any valid order, whatever its fee, and each one costs the manager.
+- Networks other than the devnet.

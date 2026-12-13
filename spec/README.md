@@ -58,5 +58,5 @@ against: if the code and the spec disagree, one of them is wrong.
   yield, the fee-admin transactions, and what mainnet's operators do
   (calibration).
 - [`porcini.md`](porcini.md): Porcini, the decision engine: exact Minswap
-  quotes, pool yield, the conservative allocation and rebalance rules, and the
-  vault's share and fee arithmetic for deposits and withdrawals.
+  quotes, pool yield, the conservative allocation and rebalance rules, and what
+  the vault's manager should do next.

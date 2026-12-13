@@ -230,7 +230,9 @@ just vault exit all
   price of the pools. A price is good for 60 minutes, and 2% away from the pool's.
 - `vault/config.ts` has the rest of the params. `escape_timeout` is 15 minutes.
 - `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from.
-  After a reset of the devnet, `setup` makes a new vault.
+  After a reset of the devnet, `setup` makes a new vault. Its `onChain` has the addresses
+  and tokens, for [Porcini](porcini.md#the-vault-vaultts-vault-statets), which reads the
+  vault and says what the manager should do next: `just -f porcini/Justfile report vault`.
 - **After a new build of the contracts**, `setup` upgrades the vault: it publishes and
   registers the scripts that changed, and the admin puts them in `params.actions` and
   `dex_owner`. The vault keeps its address, shares and funds. If `params`, `vault` or
@@ -239,6 +241,36 @@ just vault exit all
   users' orders, so those that are waiting must be filled or cancelled before the build.
 - Other trades change the pool between building and submitting. If a transaction is
   refused for an input that is gone, run the command again, or stop `minswap-simulate`.
+
+### The keeper
+
+`just vault keeper` does what [Porcini](porcini.md#decisions-decidets) decides, as the
+manager, and **asks before each transaction**. It can't run without someone there to answer.
+
+```bash
+just -f porcini/Justfile dev     # one terminal: what to do (it needs an hour of history to invest)
+just vault keeper                # another: do it. [--porcini URL] [--every 15]
+just vault batch                 # a third, on the devnet: fill the orders, when it says `wait`
+```
+
+- **Porcini only gives the action, the pools and the amounts.** The keeper builds the
+  transaction itself from the chain, with the code of the other commands, and shows what is
+  in it: amounts, the least that each order can return, fees, users' orders.
+- **Only `y` sends it.** `n` leaves it for 5 minutes, or until there's something else to do.
+  `q`, Ctrl-C and the end of the input stop the keeper.
+- **What is sent is as good as what was shown.** It's built again after the answer, as pools
+  move meanwhile. It asks again if an order would return 0.5% less, the NAV or a price
+  differs by 0.5%, or the network's fee is 0.2 Ada higher. If the vault or one of the users'
+  orders changed, or it can't be built any more, nothing is sent and Porcini is asked again.
+- **An approved transaction is tried 3 times,** as someone else may use the pool first. All
+  tries spend the same UTxOs of the vault, so only one can go through.
+- **Prices first.** If Porcini can't use a price, publishing it is a transaction of its own,
+  with its own question. `collect` also works without.
+- It never changes the params, so it can't add a pool or pause the vault. The manager's key
+  stays in `off-chain/`; on the devnet the same wallet is also the admin.
+
+It trusts Porcini to decide when and how much, within the vault's limits. Porcini listens on
+this machine only.
 
 ### Tests without a devnet
 
@@ -279,6 +311,12 @@ or the order of redeemers: only a real node does.
   Minswap's contracts allow it. This needs a test on preprod.
 - A malicious manager can slowly drain the vault, `max_dex_fee` and `max_slippage` at a
   time: the number of orders isn't limited.
+- **Paying withdrawals can leave the vault unable to sell.** `settle` pays until 5 Ada are
+  left, and a DEX order needs 4 more. Someone then has to deposit or give Ada before any
+  liquidity can be sold (or use `exit`, once they can). Nothing on chain prevents it.
+  [Porcini](porcini.md#raising-cash) sells before that happens.
+- The cost of selling liquidity for a withdrawal is paid by those who stay: the withdrawal
+  is paid at the NAV.
 - Removing a pool that the vault still holds blocks `settle`. Remove its liquidity first.
 - **Only run on the devnet.** On 2026-12-13, these passed there, with costs
   close to the [emulator's](#costs): setup, `just vault flow`, two pools at once, a change
