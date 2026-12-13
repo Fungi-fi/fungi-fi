@@ -105,6 +105,28 @@ type RawSnapshot = {
   duration_ms: number;
 };
 
+/** A pool that was just read, as if it had been stored. */
+export const rowOf = (p: PoolState, takenAt: Date): PoolRow => ({
+  snapshotId: 0,
+  takenAt: takenAt.toISOString(),
+  poolId: p.poolId,
+  lpUnit: p.lpUnit,
+  outRef: p.outRef,
+  address: p.address,
+  assetA: assetUnit(p.assetA),
+  assetB: assetUnit(p.assetB),
+  reserveA: p.reserveA.toString(),
+  reserveB: p.reserveB.toString(),
+  totalLiquidity: p.totalLiquidity.toString(),
+  baseFeeANumerator: Number(p.baseFeeANumerator),
+  baseFeeBNumerator: Number(p.baseFeeBNumerator),
+  feeSharingNumerator: p.feeSharingNumerator === null ? null : Number(p.feeSharingNumerator),
+  allowDynamicFee: p.allowDynamicFee,
+  lovelace: p.lovelace.toString(),
+  ...prices(p),
+  datumCbor: p.datumCbor,
+});
+
 const toSnapshot = (r: RawSnapshot): SnapshotRow => ({
   id: r.id,
   takenAt: r.taken_at,
@@ -242,6 +264,14 @@ export class Store {
       .prepare(`${POOL_SELECT} WHERE p.snapshot_id = ? ORDER BY p.pool_id`)
       .all(snapshot.id) as RawPool[];
     return { snapshot, pools: rows.map(toPool) };
+  }
+
+  /** A pool's first state at or after a time. */
+  poolSince(poolId: string, since: Date): PoolRow | null {
+    const r = this.db
+      .prepare(`${POOL_SELECT} WHERE p.pool_id = ? AND s.taken_at >= ? ORDER BY p.snapshot_id LIMIT 1`)
+      .get(poolId.toLowerCase(), since.toISOString()) as RawPool | undefined;
+    return r ? toPool(r) : null;
   }
 
   /** One pool's states over time, newest first. */

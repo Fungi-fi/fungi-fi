@@ -15,12 +15,16 @@
 //   GET  /pools/:poolId/yield?window=24h
 //   GET  /strategies/rank?window=24h
 //   GET  /strategies/allocate?ada=&window=24h
-//   GET  /vault/preview/deposit?amount=&totalShares=&nav=&highWaterMark=
+//   GET  /vault                                  the vault as it is on chain now
+//   GET  /vault/decision?window=24h&exitWindow=7d  what its manager should do now
+//   GET  /vault/preview/deposit?amount=          shares for that much lovelace
+//   GET  /vault/preview/withdraw?shares=         lovelace for those shares
 //   GET  /positions/report?poolId=&lp=&deposited=&since=   did a real position make money, and why
 //   GET  /backtest?ada=&since=&window=1h                    what following Porcini's advice at `since` did
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import { readConnection, type Config } from "./config.js";
+import { DEFAULT_DECISION_SETTINGS } from "./decide.js";
 import type { PoolRow, SnapshotRow, Store } from "./db.js";
 import { deploymentPath, loadDeployment } from "./deployment.js";
 import type { Poller } from "./poller.js";
@@ -28,8 +32,10 @@ import { poolFromRow, quoteDeposit, quoteSwap, quoteWithdraw, quoteZapOut, type 
 import { backtest, parseSince, positionReport } from "./scorecard.js";
 import { errorMessage } from "./snapshot.js";
 import { allocate, rankPools } from "./strategy.js";
-import { PRICE_SCALE, previewDeposit } from "./vault.js";
-import { parseWindow, poolYield } from "./yield.js";
+import { previewDeposit, previewWithdraw } from "./vault.js";
+import { describeVault, makeAdvisor, type Advice, type AdviceOptions } from "./advisor.js";
+import { NoVault } from "./vault-state.js";
+import { DEFAULT_WINDOW_MS, parseWindow, poolYield } from "./yield.js";
 
 type Reply = { status: number; body: unknown };
 type Handler = (params: string[], url: URL) => Reply | Promise<Reply>;
@@ -58,9 +64,9 @@ function bigParam(url: URL, name: string, fallback?: bigint): bigint {
   return BigInt(raw);
 }
 
-function windowParam(url: URL): number {
+function windowParam(url: URL, name = "window", fallback = DEFAULT_WINDOW_MS): number {
   try {
-    return parseWindow(url.searchParams.get("window"));
+    return parseWindow(url.searchParams.get(name), fallback);
   } catch (e) {
     throw new BadRequest(errorMessage(e));
   }
@@ -92,8 +98,17 @@ function quoting<T>(f: () => T): T {
 /** Rows per pool read for a yield: a week of 5-minute polls, with room to spare. */
 const HISTORY_ROWS = 5000;
 
-export function makeRoutes(opts: { config: Config; store: Store; poller: Poller<SnapshotRow> }): Route[] {
+type ServerDeps = {
+  config: Config;
+  store: Store;
+  poller: Poller<SnapshotRow>;
+  /** Overridable for tests. */
+  advise?: (o?: AdviceOptions) => Promise<Advice>;
+};
+
+export function makeRoutes(opts: ServerDeps): Route[] {
   const { config, store, poller } = opts;
+  const advise = opts.advise ?? makeAdvisor({ config, store });
 
   const latestPool = (raw: string): { row: PoolRow; pool: Pool } => {
     const id = raw.toLowerCase();
@@ -106,6 +121,12 @@ export function makeRoutes(opts: { config: Config; store: Store; poller: Poller<
     const windowMs = windowParam(url);
     const yields = store.latestPools().pools.map((p) => poolYield(store.poolHistory(p.poolId, HISTORY_ROWS), windowMs));
     return rankPools(yields);
+  };
+
+  const valued = async () => {
+    const { vault, worth, problem } = await advise();
+    if (!worth) throw new Error(problem);
+    return { vault, worth };
   };
 
   return [
@@ -217,10 +238,36 @@ export function makeRoutes(opts: { config: Config; store: Store; poller: Poller<
     {
       method: "GET",
       pattern: /^\/vault\/preview\/deposit$/,
-      handler: (_, url) => {
-        const state = { totalShares: bigParam(url, "totalShares", 0n), highWaterMark: bigParam(url, "highWaterMark", PRICE_SCALE) };
-        const [nav, amount] = [bigParam(url, "nav", 0n), bigParam(url, "amount")];
-        return ok(quoting(() => previewDeposit(state, nav, amount)));
+      handler: async (_, url) => {
+        const amount = bigParam(url, "amount");
+        const { vault, worth } = await valued();
+        return ok(quoting(() => previewDeposit(vault, worth, amount)));
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/vault\/preview\/withdraw$/,
+      handler: async (_, url) => {
+        const shares = bigParam(url, "shares");
+        const { vault, worth } = await valued();
+        return ok(quoting(() => previewWithdraw(vault, worth, shares)));
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/vault$/,
+      handler: async () => ok(describeVault(await advise())),
+    },
+    {
+      method: "GET",
+      pattern: /^\/vault\/decision$/,
+      handler: async (_, url) => {
+        const { at, decision, vault } = await advise({
+          windowMs: windowParam(url),
+          exitWindowMs: windowParam(url, "exitWindow", DEFAULT_DECISION_SETTINGS.exitWindowMs),
+        });
+        // `vault` is the UTxO that this was decided on: once it's spent, ask again
+        return ok({ at, vault: vault.ref, ...decision });
       },
     },
     {
@@ -264,12 +311,12 @@ export async function dispatch(routes: Route[], method: string, rawUrl: string):
     return await route.handler(route.pattern.exec(path)!.slice(1), url);
   } catch (e) {
     if (e instanceof BadRequest) return { status: 400, body: { error: e.message } };
-    if (e instanceof NotFound) return notFound(e.message);
+    if (e instanceof NotFound || e instanceof NoVault) return notFound(e.message);
     return { status: 500, body: { error: errorMessage(e) } };
   }
 }
 
-export function startServer(opts: { config: Config; store: Store; poller: Poller<SnapshotRow> }): Promise<Server> {
+export function startServer(opts: ServerDeps): Promise<Server> {
   const routes = makeRoutes(opts);
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void dispatch(routes, req.method ?? "GET", req.url ?? "/").then(({ status, body }) => {
@@ -279,6 +326,6 @@ export function startServer(opts: { config: Config; store: Store; poller: Poller
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(opts.config.port, () => resolve(server));
+    server.listen(opts.config.port, opts.config.host, () => resolve(server));
   });
 }

@@ -2,11 +2,14 @@
 //
 //   npx tsx src/report-cli.ts backtest --ada 10000 --since 1h [--window 1h]
 //   npx tsx src/report-cli.ts position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
+//   npx tsx src/report-cli.ts vault [--window 24h] [--exit-window 7d]   (what its manager should do now, and why)
 //   npx tsx src/report-cli.ts pools                      (pool ids, with their tokens and depth)
 //
-// Reads DB_PATH (default ./porcini.sqlite, as the server writes it).
+// Reads DB_PATH (default ./porcini.sqlite, as the server writes it). `vault` also reads the chain.
+import { makeAdvisor, printDecision } from "./advisor.js";
 import { loadConfig } from "./config.js";
 import { Store } from "./db.js";
+import { DEFAULT_DECISION_SETTINGS } from "./decide.js";
 import { poolFromRow } from "./quote.js";
 import { backtest, fmtAda, parseSince, positionReport } from "./scorecard.js";
 import { entryRow } from "./server.js";
@@ -23,7 +26,7 @@ const need = (name: string) => {
   return v!;
 };
 function fail(msg: string): never {
-  console.error(`error: ${msg}\n\nusage:\n  report backtest --ada 10000 --since 1h [--window 1h]\n  report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>\n  report pools`);
+  console.error(`error: ${msg}\n\nusage:\n  report backtest --ada 10000 --since 1h [--window 1h]\n  report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>\n  report vault [--window 24h] [--exit-window 7d]\n  report pools`);
   process.exit(1);
 }
 const table = (rows: Record<string, string>) => {
@@ -31,12 +34,27 @@ const table = (rows: Record<string, string>) => {
   for (const [k, v] of Object.entries(rows)) console.log(`  ${k.padEnd(w)}  ${v}`);
 };
 
-const store = new Store(loadConfig().dbPath);
+const config = loadConfig();
+const store = new Store(config.dbPath);
 try {
   const latest = store.latestPools();
   if (!latest.snapshot) fail("no snapshots yet: start Porcini (just -f porcini/Justfile dev) and let it poll");
 
-  if (cmd === "pools") {
+  if (cmd === "vault") {
+    const a = await makeAdvisor({ config, store })({
+      windowMs: parseWindow(flag("window") ?? null),
+      exitWindowMs: parseWindow(flag("exit-window") ?? null, DEFAULT_DECISION_SETTINGS.exitWindowMs),
+    });
+    console.log(`The vault, at ${a.at}:\n`);
+    table({
+      NAV: a.worth ? `${fmtAda(a.worth.nav)} ADA` : a.problem!,
+      ADA: fmtAda(a.vault.value.lovelace ?? 0n),
+      ...Object.fromEntries((a.worth?.holdings ?? []).map((h) => [`pool ${h.index}'s ${h.kind === "lp" ? "LP" : "token"}`, `${h.amount}, worth ${fmtAda(h.value)} ADA`])),
+      "orders in flight": String(a.vault.datum.pending.length),
+      "user orders": String(a.vault.orders.length),
+    });
+    console.log(`\nPorcini's decision: ${printDecision(a.decision).join("\n")}`);
+  } else if (cmd === "pools") {
     for (const p of latest.pools) {
       console.log(`${p.poolId}  ${p.assetA === "lovelace" ? "ADA" : p.assetA.slice(0, 12) + "…"} / ${p.assetB.slice(0, 12)}…  ${fmtAda(BigInt(p.reserveA))} ${p.assetA === "lovelace" ? "ADA" : "A"} a side`);
     }

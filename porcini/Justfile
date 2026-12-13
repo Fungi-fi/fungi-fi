@@ -34,6 +34,7 @@ start: _install
 
 # Plain-text reports from the database (spec/porcini.md, "Scorecard and backtest"):
 #   just -f porcini/Justfile report pools
+#   just -f porcini/Justfile report vault [--window 24h] [--exit-window 7d]   (what its manager should do now)
 #   just -f porcini/Justfile report backtest --ada 10000 --since 1h [--window 1h]
 #   just -f porcini/Justfile report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
 report *args: _install

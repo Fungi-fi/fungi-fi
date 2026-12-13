@@ -145,25 +145,35 @@ export type Allocation = {
   skipped: { poolId: string; reason: string }[];
 };
 
-/**
- * Spread `capital` lovelace over the eligible pools, best first, as one-sided
- * ADA deposits. `existing` is lovelace the vault already holds per pool (counts
- * toward both caps); `vaultNav` defaults to `capital` (a vault holding nothing else).
- */
+export type AllocateOptions = {
+  /** Lovelace the vault already holds per pool: counts toward both caps. */
+  existing?: Map<string, bigint>;
+  /** What the per-vault cap is a part of. Defaults to `capital` (a vault holding nothing else). */
+  vaultNav?: bigint;
+  /** Lovelace to keep. Defaults to `cashReserveBps` of `capital`. */
+  reserve?: bigint;
+  /** A pool's own cap, if it's under `maxVaultShareBps`. */
+  weightBps?: (poolId: string) => bigint;
+  /** Why this deposit can't be made, if it can't: the next pool then gets the ADA. */
+  refuse?: (pool: Pool, quote: DepositQuote) => string | undefined;
+};
+
+/** Spread `capital` lovelace over the eligible pools, best first, as one-sided ADA deposits. */
 export function allocate(
   capital: bigint,
   ranked: Ranked[],
   s: StrategySettings = DEFAULT_SETTINGS,
-  opts: { existing?: Map<string, bigint>; vaultNav?: bigint } = {},
+  opts: AllocateOptions = {},
 ): Allocation {
   const nav = opts.vaultNav ?? capital;
   const existing = opts.existing ?? new Map<string, bigint>();
   const out: Allocation = { actions: [], placed: [], unallocated: capital, skipped: [] };
-  let remaining = capital - floorDiv(capital * s.cashReserveBps, 10_000n);
+  let remaining = capital - (opts.reserve ?? floorDiv(capital * s.cashReserveBps, 10_000n));
   for (const r of ranked) {
     if (!r.eligible || !r.pool || r.netApy === null) continue;
     const held = existing.get(r.poolId) ?? 0n;
-    const vaultRoom = floorDiv(nav * s.maxVaultShareBps, 10_000n) - held;
+    const own = opts.weightBps?.(r.poolId) ?? s.maxVaultShareBps;
+    const vaultRoom = floorDiv(nav * (own < s.maxVaultShareBps ? own : s.maxVaultShareBps), 10_000n) - held;
     const poolRoom = poolCap(r.pool, s) - held;
     const size = [remaining - orderOverhead(s), vaultRoom, poolRoom].reduce((a, b) => (a < b ? a : b));
     if (size <= 0n) {
@@ -181,6 +191,11 @@ export function allocate(
     const gain = income(size, r.netApy, s);
     if (!worthIt(gain, cost, s)) {
       out.skipped.push({ poolId: r.poolId, reason: `not worth it: ${gain} expected over ${s.horizonDays} days vs ${cost} to get in and out (needs ${s.safetyFactor}×)` });
+      continue;
+    }
+    const refused = opts.refuse?.(r.pool, trip.quote);
+    if (refused !== undefined) {
+      out.skipped.push({ poolId: r.poolId, reason: refused });
       continue;
     }
     out.actions.push({ kind: "deposit", poolId: r.poolId, lpUnit: r.pool.lpUnit, quote: trip.quote });
@@ -201,11 +216,23 @@ export type Decision = { poolId: string; decision: "hold" | "exit" | "move"; tar
 
 export type Rebalance = { actions: Action[]; decisions: Decision[] };
 
+export type RebalanceOptions = {
+  /** Pools to move to, if they're judged on something else than `ranked`, which judges the positions. */
+  targets?: Ranked[];
+  refuse?: AllocateOptions["refuse"];
+};
+
 /**
  * For each position: hold, exit to ADA, or move to a better pool. `cash` is the
  * vault's idle lovelace (for the per-pool vault cap).
  */
-export function rebalance(positions: Position[], ranked: Ranked[], s: StrategySettings = DEFAULT_SETTINGS, cash = 0n): Rebalance {
+export function rebalance(
+  positions: Position[],
+  ranked: Ranked[],
+  s: StrategySettings = DEFAULT_SETTINGS,
+  cash = 0n,
+  { targets = ranked, refuse }: RebalanceOptions = {},
+): Rebalance {
   const byId = new Map(ranked.map((r) => [r.poolId, r]));
   const out: Rebalance = { actions: [], decisions: [] };
 
@@ -249,36 +276,52 @@ export function rebalance(positions: Position[], ranked: Ranked[], s: StrategySe
     }
 
     // The best eligible pool to move to, if moving clearly pays.
-    const best = ranked.find((x) => x.eligible && x.pool && x.poolId !== p.poolId && x.netApy !== null);
+    const best = targets.find((x) => x.eligible && x.pool && x.poolId !== p.poolId && x.netApy !== null);
     if (!best || best.netApy! <= r.netApy) {
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: "no better pool" });
       continue;
     }
     const already = held.get(best.poolId) ?? 0n;
     const room = [poolCap(best.pool!, s) - already, floorDiv(nav * s.maxVaultShareBps, 10_000n) - already].reduce((a, b) => (a < b ? a : b));
-    const size = [zap.minimumReceive - orderOverhead(s), room].reduce((a, b) => (a < b ? a : b));
-    if (size <= 0n) {
+    if (room <= 0n) {
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `better pool ${best.poolId} is at its cap` });
       continue;
     }
+    // Only sell what fits there: the rest would have nowhere better to go.
+    const lp = room < value ? floorDiv(p.lp * room, value) : p.lp;
     let trip: RoundTrip;
+    let part: ZapOutQuote;
+    let moved: bigint;
     try {
-      trip = roundTrip(best.pool!, size, s);
+      part = lp < p.lp ? quoteZapOut(r.pool, false, lp, orderOpts(s)) : zap;
+      moved = positionValue(r.pool, lp).valueA;
+      const received = part.minimumReceive - orderOverhead(s);
+      if (received <= 0n) throw new Error("too little of the position fits there");
+      trip = roundTrip(best.pool!, received < room ? received : room, s);
     } catch (e) {
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `can't quote ${best.poolId}: ${(e as Error).message}` });
       continue;
     }
-    const gain = income(value, best.netApy! - r.netApy, s);
-    const cost = exitCost + trip.entryCost;
+    const gain = income(moved, best.netApy! - r.netApy, s);
+    const cost = orderCost(s) + (moved - part.expectedOut) + trip.entryCost;
     if (!worthIt(gain, cost, s)) {
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `moving to ${best.poolId} gains ${gain} over ${s.horizonDays} days, costs ${cost}: not ${s.safetyFactor}× worth it` });
       continue;
     }
+    // `allocate` places what was sold, with its own rules. If it wouldn't, this would end up as ADA,
+    // or back where it came from.
+    const wontEnter = worthIt(income(trip.quote.amountA, best.netApy!, s), trip.entryCost + trip.exitCost, s)
+      ? refuse?.(best.pool!, trip.quote)
+      : "it wouldn't pay for getting in and out";
+    if (wontEnter !== undefined) {
+      out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `can't move to ${best.poolId}: ${wontEnter}` });
+      continue;
+    }
     const zapIndex = out.actions.length;
-    out.actions.push({ kind: "zap-out", poolId: p.poolId, lpUnit: r.pool.lpUnit, quote: zap });
+    out.actions.push({ kind: "zap-out", poolId: p.poolId, lpUnit: r.pool.lpUnit, quote: part });
     out.actions.push({ kind: "deposit", poolId: best.poolId, lpUnit: best.pool!.lpUnit, quote: trip.quote, after: zapIndex });
     out.decisions.push({ poolId: p.poolId, decision: "move", target: best.poolId, reason: `gains ${gain} over ${s.horizonDays} days for ${cost}` });
-    held.set(p.poolId, (held.get(p.poolId) ?? 0n) - value);
+    held.set(p.poolId, (held.get(p.poolId) ?? 0n) - moved);
     held.set(best.poolId, already + trip.lpValue);
   }
   return out;

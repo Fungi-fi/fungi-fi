@@ -38,6 +38,7 @@ Set these in the environment or in `porcini/.env` (see `.env.example`).
 |---|---|---|
 | `POLL_INTERVAL` | `5m` | ms (`300000`) or `30s` / `5m` / `1h`. Minimum 10s |
 | `PORT` | `3000` | |
+| `LISTEN_HOST` | `127.0.0.1` | This machine only. There's no authentication, and the vault's keeper follows what is served |
 | `DB_PATH` | `./porcini.sqlite` | |
 | `FUNGI_FI_DIR` | `..` | Project root |
 | `INDEXER_URL`, `YACI_ADMIN_URL` | from `../.env` | Set them only to pin an endpoint |
@@ -75,7 +76,16 @@ Each pool includes:
 
 ## Decisions
 
-On top of the snapshots, Porcini decides where a vault's ADA should earn LP fees, and how deposits and withdrawals turn into Minswap orders. It never signs or submits anything. The rules are in [`../spec/porcini.md`](../spec/porcini.md).
+On top of the snapshots, Porcini decides what the vault's manager should do next: collect, settle, sell liquidity for withdrawals, move between pools, invest, or nothing. It never signs or submits anything. The rules are in [`../spec/porcini.md`](../spec/porcini.md).
+
+```bash
+just -f porcini/Justfile report vault        # the vault, the decision, and why
+curl localhost:3000/vault/decision           # the same, from the server
+```
+
+This needs a vault (`just -f off-chain/Justfile vault setup`). With a vault that was made before Porcini could read it, run `just -f off-chain/Justfile vault status` once. The server logs the decision after each poll, when it changes.
+
+To carry the decisions out, run `just -f off-chain/Justfile vault keeper` next to the server. It asks before each transaction ([`../spec/vault.md`](../spec/vault.md#the-keeper)).
 
 | Module | Does |
 |---|---|
@@ -83,7 +93,10 @@ On top of the snapshots, Porcini decides where a vault's ADA should earn LP fees
 | `src/quote.ts` | Exact swap, deposit, withdraw and zap-out quotes, with the same field names as off-chain's order plans |
 | `src/yield.ts` | A pool's fee yield over a window: growth index, fee APY, price change, impermanent loss, net APY |
 | `src/strategy.ts` | Ranks pools, allocates new ADA, and decides hold / exit / move. Cautious by default: caps per pool, a cash reserve, and no move unless it pays for itself twice over in 30 days |
-| `src/vault.ts` | Vault shares: deposits at the share price, pro-rata withdrawals, a performance fee only above the high-water mark |
+| `src/vault-state.ts` | Reads the vault from chain: params, datum, returns, users' orders, price feeds |
+| `src/vault.ts` | The vault's own maths, ported from `off-chain/vault/`: its NAV, its limits, what `settle` would fill |
+| `src/decide.ts` | The next step for the vault's manager |
+| `src/advisor.ts` | Puts these together for the server and the report |
 
 | Route | Returns |
 |---|---|
@@ -94,7 +107,10 @@ On top of the snapshots, Porcini decides where a vault's ADA should earn LP fees
 | `GET /pools/:poolId/yield?window=24h` | Yield over the window |
 | `GET /strategies/rank?window=24h` | Every pool, ranked, with the reasons a pool is left out |
 | `GET /strategies/allocate?ada=10000` | The deposits for that much new ADA |
-| `GET /vault/preview/deposit?amount=&totalShares=&nav=` | Shares a deposit would buy |
+| `GET /vault` | The vault as it is on chain now |
+| `GET /vault/decision?window=24h&exitWindow=7d` | What its manager should do now, and why |
+| `GET /vault/preview/deposit?amount=` | Shares a deposit would buy |
+| `GET /vault/preview/withdraw?shares=` | ADA that shares would get |
 | `GET /positions/report?poolId=&lp=&deposited=&since=` | Did a real position make money: fees, price effect, costs, profit, break-even |
 | `GET /backtest?ada=&since=1h&window=1h` | What following Porcini's advice at `since` would have earned by now |
 
