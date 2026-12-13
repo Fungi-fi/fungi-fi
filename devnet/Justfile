@@ -40,6 +40,7 @@ test:
 # use the Docker distribution instead, replace the last line with the devkit
 # directory's `./bin/devkit.sh start`. See ./README.md.
 dev:
+    @if [ "{{os()}}" = "windows" ]; then echo "The npm yaci-devkit CLI has no Windows build. Use the Docker distribution instead: just -f devnet/Justfile dev-docker (see devnet/README.md, 'Windows')."; exit 1; fi
     node scripts/set-env.mjs
     @echo "Starting Yaci DevKit devnet (Ctrl-C to stop) ..."
     yaci-devkit up --enable-yaci-store
@@ -53,6 +54,27 @@ dev:
 # A new devnet with Minswap, the vault, Porcini, an automatic keeper and traders, all running
 full *args:
     @node scripts/full.mjs {{args}}
+
+# Windows (or anyone preferring Docker): the same devnet via Yaci DevKit's
+# Docker distribution. Download and unzip the release from
+# https://github.com/bloxbean/yaci-devkit/releases, then point YACI_DEVKIT_HOME
+# at that folder (default ~/yaci-devkit; one nested yaci-devkit-<version>/ level
+# is found too). Opens the yaci-cli shell: type `create-node -o --start` on a
+# fresh chain, `start` on later runs. Same ports as `dev`, so ../.env is
+# identical. Stop: `exit` in the shell, then `just stop-docker`.
+dev-docker:
+    @sh scripts/find-devkit.sh >/dev/null
+    @docker info >/dev/null 2>&1 || { echo "Docker isn't running: start Docker Desktop first."; exit 1; }
+    node scripts/set-env.mjs
+    @echo "Starting Yaci DevKit (Docker). In the shell: create-node -o --start (fresh chain) or start."
+    @# MSYS_NO_PATHCONV: stop Git Bash rewriting the container path /app/yaci-cli.sh into a Windows path.
+    @devkit="$(sh scripts/find-devkit.sh)"; MSYS_NO_PATHCONV=1 "$devkit" start
+
+# Stop the Docker devnet started by dev-docker and blank its vars in ../.env.
+stop-docker:
+    @devkit="$(sh scripts/find-devkit.sh)"; MSYS_NO_PATHCONV=1 "$devkit" stop
+    @node scripts/set-env.mjs --clear
+    @echo "Stopped the Docker devnet and cleared its connection details from ../.env."
 
 # A devnet leaves nothing to build. `clean` stops a devnet if one is still
 # running and clears the connection details it published to ../.env. The npm
