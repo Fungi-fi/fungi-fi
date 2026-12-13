@@ -36,7 +36,9 @@ Set these in the environment or in `porcini/.env` (see `.env.example`).
 
 | Var | Default | |
 |---|---|---|
-| `POLL_INTERVAL` | `5m` | ms (`300000`) or `30s` / `5m` / `1h`. Minimum 10s |
+| `PACE` | `fast` with `just dev`, otherwise `normal` | How long Porcini looks before it acts: minutes, for tests, or days ([spec](../spec/porcini.md#pace)) |
+| `POLL_INTERVAL` | `1m` if fast, `5m` if normal | ms (`300000`) or `30s` / `5m` / `1h`. Minimum 10s |
+| `WINDOW`, `MIN_HISTORY`, `EXIT_WINDOW` | from the pace | The parts of the pace |
 | `PORT` | `3000` | |
 | `LISTEN_HOST` | `127.0.0.1` | This machine only. There's no authentication, and the vault's keeper follows what is served |
 | `DB_PATH` | `./porcini.sqlite` | |

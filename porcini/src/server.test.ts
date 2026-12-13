@@ -6,7 +6,7 @@ import type { PoolState } from "./pools.js";
 import { Poller } from "./poller.js";
 import { decide } from "./decide.js";
 import { dispatch, makeRoutes, toJson } from "./server.js";
-import { bigPool, NOW, vaultOf } from "./test-fixtures.js";
+import { bigPool, NORMAL, NOW, vaultOf } from "./test-fixtures.js";
 import { pricePools, valueVault } from "./vault.js";
 
 const HOUR = 3_600_000;
@@ -37,7 +37,7 @@ const t0 = Date.UTC(2026, 11, 12);
 store.recordSnapshot({ takenAt: new Date(t0), status: "ok", pools: [pool(0n)], durationMs: 1 });
 store.recordSnapshot({ takenAt: new Date(t0 + 2 * HOUR), status: "ok", pools: [pool(40n)], durationMs: 1 });
 const poller = new Poller(async () => store.latestSnapshot()!, 60_000);
-const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", dbPath: ":memory:" };
+const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", pace: NORMAL, dbPath: ":memory:" };
 const routes = makeRoutes({ config, store, poller });
 const get = async (url: string) => {
   const r = await dispatch(routes, "GET", url);

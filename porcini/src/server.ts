@@ -12,6 +12,7 @@
 //   GET  /pools/:poolId/quote/deposit?amountA=&amountB=&slippageBps=
 //   GET  /pools/:poolId/quote/withdraw?lp=&slippageBps=
 //   GET  /pools/:poolId/quote/zap-out?lp=&want=a|b&slippageBps=
+// (`window` and `exitWindow` default to the pace that Porcini runs at: config.ts.)
 //   GET  /pools/:poolId/yield?window=24h
 //   GET  /strategies/rank?window=24h
 //   GET  /strategies/allocate?ada=&window=24h
@@ -20,11 +21,11 @@
 //   GET  /vault/preview/deposit?amount=          shares for that much lovelace
 //   GET  /vault/preview/withdraw?shares=         lovelace for those shares
 //   GET  /positions/report?poolId=&lp=&deposited=&since=   did a real position make money, and why
-//   GET  /backtest?ada=&since=&window=1h                    what following Porcini's advice at `since` did
+//   GET  /backtest?ada=&since=&window=                      what following Porcini's advice at `since` did
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import { readConnection, type Config } from "./config.js";
-import { DEFAULT_DECISION_SETTINGS } from "./decide.js";
+import { settingsFor } from "./decide.js";
 import type { PoolRow, SnapshotRow, Store } from "./db.js";
 import { deploymentPath, loadDeployment } from "./deployment.js";
 import type { Poller } from "./poller.js";
@@ -35,7 +36,7 @@ import { allocate, rankPools } from "./strategy.js";
 import { previewDeposit, previewWithdraw } from "./vault.js";
 import { describeVault, makeAdvisor, type Advice, type AdviceOptions } from "./advisor.js";
 import { NoVault } from "./vault-state.js";
-import { DEFAULT_WINDOW_MS, parseWindow, poolYield } from "./yield.js";
+import { parseWindow, poolYield } from "./yield.js";
 
 type Reply = { status: number; body: unknown };
 type Handler = (params: string[], url: URL) => Reply | Promise<Reply>;
@@ -64,7 +65,7 @@ function bigParam(url: URL, name: string, fallback?: bigint): bigint {
   return BigInt(raw);
 }
 
-function windowParam(url: URL, name = "window", fallback = DEFAULT_WINDOW_MS): number {
+function windowParam(url: URL, fallback: number, name = "window"): number {
   try {
     return parseWindow(url.searchParams.get(name), fallback);
   } catch (e) {
@@ -109,6 +110,7 @@ type ServerDeps = {
 export function makeRoutes(opts: ServerDeps): Route[] {
   const { config, store, poller } = opts;
   const advise = opts.advise ?? makeAdvisor({ config, store });
+  const strategy = settingsFor(config.pace);
 
   const latestPool = (raw: string): { row: PoolRow; pool: Pool } => {
     const id = raw.toLowerCase();
@@ -118,9 +120,9 @@ export function makeRoutes(opts: ServerDeps): Route[] {
   };
   const slippage = (url: URL) => ({ slippageBps: bigParam(url, "slippageBps", 100n) });
   const rank = (url: URL) => {
-    const windowMs = windowParam(url);
+    const windowMs = windowParam(url, config.pace.windowMs);
     const yields = store.latestPools().pools.map((p) => poolYield(store.poolHistory(p.poolId, HISTORY_ROWS), windowMs));
-    return rankPools(yields);
+    return rankPools(yields, strategy);
   };
 
   const valued = async () => {
@@ -145,6 +147,7 @@ export function makeRoutes(opts: ServerDeps): Route[] {
         }
         return ok({
           pollIntervalMs: config.pollIntervalMs,
+          pace: config.pace,
           connection: readConnection(config),
           deployment,
           polling: poller.running,
@@ -221,7 +224,7 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       pattern: /^\/pools\/([0-9a-fA-F]+)\/yield$/,
       handler: ([raw], url) => {
         const { row } = latestPool(raw!);
-        const r = poolYield(store.poolHistory(row.poolId, HISTORY_ROWS), windowParam(url));
+        const r = poolYield(store.poolHistory(row.poolId, HISTORY_ROWS), windowParam(url, config.pace.windowMs));
         return ok(r.ok ? r.yield : { poolId: row.poolId, yield: null, reason: r.reason });
       },
     },
@@ -233,7 +236,7 @@ export function makeRoutes(opts: ServerDeps): Route[] {
     {
       method: "GET",
       pattern: /^\/strategies\/allocate$/,
-      handler: (_, url) => ok(allocate(bigParam(url, "ada") * 1_000_000n, rank(url))),
+      handler: (_, url) => ok(allocate(bigParam(url, "ada") * 1_000_000n, rank(url), strategy)),
     },
     {
       method: "GET",
@@ -263,8 +266,8 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       pattern: /^\/vault\/decision$/,
       handler: async (_, url) => {
         const { at, decision, vault } = await advise({
-          windowMs: windowParam(url),
-          exitWindowMs: windowParam(url, "exitWindow", DEFAULT_DECISION_SETTINGS.exitWindowMs),
+          windowMs: windowParam(url, config.pace.windowMs),
+          exitWindowMs: windowParam(url, config.pace.exitWindowMs, "exitWindow"),
         });
         // `vault` is the UTxO that this was decided on: once it's spent, ask again
         return ok({ at, vault: vault.ref, ...decision });
@@ -290,7 +293,7 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       pattern: /^\/backtest$/,
       handler: (_, url) => {
         const rows = new Map(store.latestPools().pools.map((p) => [p.poolId, store.poolHistory(p.poolId, HISTORY_ROWS)]));
-        return ok(backtest(rows, bigParam(url, "ada") * 1_000_000n, sinceParam(url), windowParam(url)));
+        return ok(backtest(rows, bigParam(url, "ada") * 1_000_000n, sinceParam(url), windowParam(url, config.pace.windowMs), strategy));
       },
     },
   ];

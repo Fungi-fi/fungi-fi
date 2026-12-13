@@ -107,6 +107,18 @@ describe("investing", () => {
   it("asks for the prices that it needs", () => {
     expect(run({ prices: new Map() }, [0.9, 0]).stalePrices.map((p) => p.pool)).toEqual([0]);
   });
+  it("wants a fresh price for a trade, though the vault would still take the old one", () => {
+    /** The oracle's price over the pool's, in 1/1000. */
+    const oracle = (over: bigint) => new Map([[0, { num: P0.reserveA * (1_000n + over), den: P0.reserveB * 1_000n, timestamp: NOW }], [1, { num: P1.reserveA, den: P1.reserveB, timestamp: NOW }]]);
+    expect(run({ prices: oracle(2n) }, [0.9, 0])).toMatchObject({ action: "send", stalePrices: [] });
+    expect(run({ prices: oracle(15n) }, [0.9, 0])).toMatchObject({ action: "send", stalePrices: [{ pool: 0, why: expect.stringMatching(/moved since/) }] });
+    // The same to get out, which 1.5% under the oracle's price would have made impossible
+    const at = { value: { lovelace: 70_000n * ADA, [P0.lpUnit]: lpFor(30_000n) }, datum: { totalShares: 100_000n * ADA, nav: 100_000n * ADA, cost: 30_000n * ADA } };
+    expect(run({ ...at, prices: oracle(15n) }, [-0.9, 0], [-0.9, 0])).toMatchObject({ action: "send", trades: [{ type: "zap-out", amount: lpFor(30_000n) }], stalePrices: [{ pool: 0 }] });
+    // `settle` is fine with it
+    expect(run({ prices: oracle(15n), orders: [deposit(50n * ADA)], value: at.value, datum: at.datum })).toMatchObject({ action: "settle", stalePrices: [] });
+  });
+
   it("stays out of a pool that it couldn't leave", () => {
     const dear = { ...P0, baseFeeANumerator: 100n, baseFeeBNumerator: 200n };
     const d = run({}, [3, 0], undefined, [], [dear, P1]);

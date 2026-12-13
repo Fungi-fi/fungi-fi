@@ -18,8 +18,13 @@ export type PoolYield = {
   priceChange: number;
   /** 2√r/(1+r) − 1 for that price ratio r: an LP's value against just holding (≤ 0). */
   impermanentLoss: number;
-  /** impermanentLoss scaled linearly to a year, capped at −1. Pessimistic on purpose. */
+  /** impermanentLoss scaled linearly to a year. Pessimistic on purpose: the price may come back. */
   ilApy: number;
+  /**
+   * growth + impermanentLoss, both scaled linearly to a year: above 0 exactly when LPs did
+   * better over the window than holding. Not feeApy + ilApy: compounding only the fees would
+   * hide any loss behind a busy hour.
+   */
   netApy: number;
   /** 2 · reserveA at `to`: the pool's depth in A at spot. */
   tvlA: bigint;
@@ -54,7 +59,7 @@ export function poolYield(rows: PoolRow[], windowMs = DEFAULT_WINDOW_MS): YieldR
   const r = (Number(latest.reserveA) / Number(latest.reserveB)) / (Number(first.reserveA) / Number(first.reserveB));
   const il = impermanentLoss(r);
   const feeApy = annualise(growth, BigInt(elapsedMs));
-  const ilApy = Math.max(-1, il * (Number(YEAR_MS) / elapsedMs));
+  const perYear = Number(YEAR_MS) / elapsedMs;
   return {
     ok: true,
     yield: {
@@ -66,8 +71,8 @@ export function poolYield(rows: PoolRow[], windowMs = DEFAULT_WINDOW_MS): YieldR
       feeApy,
       priceChange: r - 1,
       impermanentLoss: il,
-      ilApy,
-      netApy: feeApy + ilApy,
+      ilApy: il * perYear,
+      netApy: (growth + il) * perYear,
       tvlA: 2n * latest.reserveA,
       latest,
     },

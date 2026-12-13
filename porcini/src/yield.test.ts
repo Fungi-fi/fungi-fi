@@ -18,7 +18,7 @@ describe("poolYield", () => {
     expect(r.yield.feeApy).toBeCloseTo(Math.pow(1.00001, 8760) - 1, 4);
     expect(r.yield.priceChange).toBeCloseTo(0, 9);
     expect(r.yield.impermanentLoss).toBeCloseTo(0, 9);
-    expect(r.yield.netApy).toBeCloseTo(r.yield.feeApy, 6);
+    expect(r.yield.netApy).toBeCloseTo(1e-5 * 8760, 4); // not compounded
     expect(r.yield.tvlA).toBe(2n * later.reserveA);
     expect(r.yield.elapsedMs).toBe(HOUR);
   });
@@ -32,6 +32,22 @@ describe("poolYield", () => {
     expect(r.yield.priceChange).toBeCloseTo(0.21, 6);
     expect(r.yield.impermanentLoss).toBeCloseTo(impermanentLoss(1.21), 9);
     expect(r.yield.netApy).toBeLessThan(0);
+  });
+
+  it("is above 0 exactly when LPs did better than holding, however busy the pool was", () => {
+    const p = bigPool("01");
+    /** Fees of `growth`, and the price times 1 + `move`, after `h` hours. */
+    const net = (h: number, growth: number, move: number) => {
+      const later = { ...p, reserveA: scale(p.reserveA, (1 + growth) * Math.sqrt(1 + move)), reserveB: scale(p.reserveB, (1 + growth) / Math.sqrt(1 + move)) };
+      const r = poolYield([row(p, at(0), 1), row(later, at(h), 2)]);
+      if (!r.ok) throw new Error(r.reason);
+      return r.yield;
+    };
+    // A crash with a lot of trading: 0.3% of fees, 1.6% of loss. The fees compound to 198% a year
+    expect(net(24, 0.003, -0.3).feeApy).toBeGreaterThan(1.9);
+    expect(net(24, 0.003, -0.3).netApy).toBeCloseTo(-4.63, 1);
+    expect(net(1 / 6, 0.00006, -0.03).netApy).toBeLessThan(0);
+    expect(net(1 / 6, 0.00013, -0.03).netApy).toBeGreaterThan(0);
   });
 
   it("uses only rows inside the window", () => {

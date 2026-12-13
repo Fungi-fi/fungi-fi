@@ -268,17 +268,16 @@ export function rebalance(
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: "its yield isn't known well enough to act on" });
       continue;
     }
-    if (r.netApy <= 0) {
-      const loss = income(value, -r.netApy, s);
-      if (worthIt(loss, exitCost, s)) exit(`net APY ${(r.netApy * 100).toFixed(2)}%: expected loss ${loss} over ${s.horizonDays} days beats the exit cost ${exitCost}`);
-      else out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `net APY ≤ 0, but exiting (${exitCost}) costs more than staying` });
+    const loss = r.netApy <= 0 ? income(value, -r.netApy, s) : 0n;
+    if (r.netApy <= 0 && worthIt(loss, exitCost, s)) {
+      exit(`net APY ${(r.netApy * 100).toFixed(2)}%: expected loss ${loss} over ${s.horizonDays} days beats the exit cost ${exitCost}`);
       continue;
     }
 
     // The best eligible pool to move to, if moving clearly pays.
     const best = targets.find((x) => x.eligible && x.pool && x.poolId !== p.poolId && x.netApy !== null);
     if (!best || best.netApy! <= r.netApy) {
-      out.decisions.push({ poolId: p.poolId, decision: "hold", reason: "no better pool" });
+      out.decisions.push({ poolId: p.poolId, decision: "hold", reason: r.netApy <= 0 ? `net APY ≤ 0, but exiting (${exitCost}) costs more than staying` : "no better pool" });
       continue;
     }
     const already = held.get(best.poolId) ?? 0n;

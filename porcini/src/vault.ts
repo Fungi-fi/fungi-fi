@@ -139,9 +139,15 @@ export type PricedPool = {
 /**
  * The vault's pools with their prices. The oracle's is used if the vault would accept it.
  * Otherwise it has to be published again before the vault can do anything with the pool,
- * and what is worked out here assumes that it will agree with the pool.
+ * and what is worked out here assumes that it will agree with the pool. `maxGap` is how far
+ * from the pool's it can be: by default, as far as the vault allows.
  */
-export function pricePools(v: VaultState, pools: ReadonlyMap<string, Pool>, now: bigint): Map<number, PricedPool> {
+export function pricePools(
+  v: VaultState,
+  pools: ReadonlyMap<string, Pool>,
+  now: bigint,
+  maxGap: Rational = v.params.maxOracleDev,
+): Map<number, PricedPool> {
   const out = new Map<number, PricedPool>();
   for (const [index, config] of v.params.pools.entries()) {
     const pool = pools.get(config.poolId);
@@ -152,6 +158,7 @@ export function pricePools(v: VaultState, pools: ReadonlyMap<string, Pool>, now:
     // A little before the limit, so that it's still good when a transaction arrives
     else if (now - oracle.timestamp > (v.params.oracleMaxAge * 9n) / 10n) stale = `its price is ${(now - oracle.timestamp) / 60_000n} min old`;
     else if (!isNearOracle(pool, oracle, v.params.maxOracleDev)) stale = "its price is too far from the oracle's";
+    else if (!isNearOracle(pool, oracle, maxGap)) stale = "its price moved since, which a trade would lose on";
     out.set(index, { index, config, pool, price: stale || !oracle ? { num: pool.reserveA, den: pool.reserveB } : oracle, stale });
   }
   return out;

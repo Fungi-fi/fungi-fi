@@ -13,9 +13,10 @@ import { resolve } from "node:path";
 
 import { config as loadDotenv, parse as parseDotenv } from "dotenv";
 
+import { parseWindow } from "./yield.js";
+
 /** Polls closer together than this would just hammer the indexer. */
 export const MIN_POLL_INTERVAL_MS = 10_000;
-export const DEFAULT_POLL_INTERVAL = "5m";
 export const DEFAULT_YACI_ADMIN_URL = "http://localhost:10000";
 
 export type Connection = {
@@ -25,8 +26,26 @@ export type Connection = {
   yaciAdminUrl: string;
 };
 
+/** How long Porcini looks before it acts. Real pools are judged on days; a test on the devnet can't wait for that. */
+export type Pace = {
+  /** A pool is entered on its yield over this… */
+  windowMs: number;
+  /** …once this much of it is known. */
+  minHistoryMs: number;
+  /** A position is left on its yield over this, once half of it is known. */
+  exitWindowMs: number;
+};
+
+/** Settings by `PACE`. Each can be changed by itself. */
+export const PACES = {
+  normal: { POLL_INTERVAL: "5m", WINDOW: "24h", MIN_HISTORY: "1h", EXIT_WINDOW: "7d" },
+  /** For tests with the trading simulator: minutes instead of days. Much too nervous for real pools. */
+  fast: { POLL_INTERVAL: "1m", WINDOW: "5m", MIN_HISTORY: "3m", EXIT_WINDOW: "10m" },
+} as const;
+
 export type Config = {
   pollIntervalMs: number;
+  pace: Pace;
   port: number;
   /** The address to listen on. The keeper acts on what is served, and nothing here asks who is there. */
   host: string;
@@ -70,8 +89,26 @@ export function loadConfig(env?: Record<string, string | undefined>): Config {
 function build(env: Record<string, string | undefined>): Config {
   const port = Number(blank(env.PORT) ?? 3000);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error(`PORT "${env.PORT}" is not a valid port`);
+  // `just dev` and `just report` are for the devnet, and set the second
+  const named = blank(env.PACE) ?? blank(env.DEFAULT_PACE) ?? "normal";
+  if (!Object.hasOwn(PACES, named)) throw new Error(`PACE "${named}" is unknown: use ${Object.keys(PACES).join(" or ")}`);
+  const defaults = PACES[named as keyof typeof PACES];
+  const duration = (name: "WINDOW" | "MIN_HISTORY" | "EXIT_WINDOW") => {
+    try {
+      return parseWindow(blank(env[name]) ?? defaults[name]);
+    } catch (e) {
+      throw new Error(`${name}: ${(e as Error).message}`);
+    }
+  };
+  const pollIntervalMs = parseInterval(blank(env.POLL_INTERVAL) ?? defaults.POLL_INTERVAL);
+  const pace = { windowMs: duration("WINDOW"), minHistoryMs: duration("MIN_HISTORY"), exitWindowMs: duration("EXIT_WINDOW") };
+  // A yield goes back to the first snapshot in its window, up to one interval after it starts
+  for (const [what, needs, window] of [["MIN_HISTORY", pace.minHistoryMs, pace.windowMs], ["half of EXIT_WINDOW", pace.exitWindowMs / 2, pace.exitWindowMs]] as const) {
+    if (needs > window - pollIntervalMs) throw new Error(`with a poll every ${pollIntervalMs / 1000}s, a window of ${window / 1000}s never has the ${needs / 1000}s of history that ${what} asks for`);
+  }
   return {
-    pollIntervalMs: parseInterval(blank(env.POLL_INTERVAL) ?? DEFAULT_POLL_INTERVAL),
+    pollIntervalMs,
+    pace,
     port,
     host: blank(env.LISTEN_HOST) ?? "127.0.0.1",
     projectDir: resolve(blank(env.FUNGI_FI_DIR) ?? ".."),

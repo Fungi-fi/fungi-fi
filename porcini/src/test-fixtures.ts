@@ -1,5 +1,6 @@
 // Shared fixtures for the unit tests (not a test file itself).
 import type { PoolRow } from "./db.js";
+import { loadConfig } from "./config.js";
 import type { Pool } from "./quote.js";
 import type { VaultDatum, VaultParams, VaultState } from "./vault.js";
 
@@ -63,6 +64,9 @@ export function row(p: Pool, takenAt: string, snapshotId = 1): PoolRow {
     datumCbor: "",
   };
 }
+
+/** The pace of real pools, as config.ts has it. */
+export const NORMAL = loadConfig({}).pace;
 
 /** A vault on two pools like the devnet's, `bigPool("01")` (0) and `bigPool("02")` (1), with only ADA. */
 export function vaultOf(over: Omit<Partial<VaultState>, "params" | "datum"> & { params?: Partial<VaultParams>; datum?: Partial<VaultDatum> } = {}): VaultState {

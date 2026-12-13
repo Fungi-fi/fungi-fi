@@ -3,14 +3,14 @@
 import { createProviderClient, type ProviderClient } from "./chain.js";
 import { readConnection, type Config } from "./config.js";
 import { rowOf, type PoolRow, type Store } from "./db.js";
-import { decide, DEFAULT_DECISION_SETTINGS, type Decision } from "./decide.js";
+import { decide, settingsFor, type Decision } from "./decide.js";
 import { deploymentPath, loadDeployment } from "./deployment.js";
 import { fetchPools } from "./pools.js";
 import { poolFromRow } from "./quote.js";
 import { fmtAda } from "./scorecard.js";
 import { pricePools, valueVault, type PricedPool, type Valuation, type VaultState } from "./vault.js";
 import { loadVaultRecord, NoVault, readVault } from "./vault-state.js";
-import { DEFAULT_WINDOW_MS, poolYield, type YieldResult } from "./yield.js";
+import { poolYield, type YieldResult } from "./yield.js";
 
 export type Advice = {
   at: string;
@@ -31,13 +31,13 @@ export function yieldUpTo(store: Pick<Store, "poolSince">, live: PoolRow, window
 }
 
 export function makeAdvisor(deps: {
-  config: Pick<Config, "projectDir" | "explicit">;
+  config: Pick<Config, "projectDir" | "explicit" | "pace">;
   store: Pick<Store, "poolSince">;
   connect?: (indexerUrl: string, yaciAdminUrl: string) => Promise<Pick<ProviderClient, "getUtxos">>;
 }): (o?: AdviceOptions) => Promise<Advice> {
   const { config, store } = deps;
   const connect = deps.connect ?? createProviderClient;
-  return async ({ windowMs = DEFAULT_WINDOW_MS, exitWindowMs = DEFAULT_DECISION_SETTINGS.exitWindowMs } = {}) => {
+  return async ({ windowMs = config.pace.windowMs, exitWindowMs = config.pace.exitWindowMs } = {}) => {
     const { indexerUrl, yaciAdminUrl } = readConnection(config);
     if (!indexerUrl) throw new NoVault("INDEXER_URL is not set: the devnet is not running (just -f devnet/Justfile dev)");
     const deployment = loadDeployment(config.projectDir);
@@ -69,7 +69,7 @@ export function makeAdvisor(deps: {
         exitYields: rows.map((r) => yieldUpTo(store, r, exitWindowMs)),
         now: at,
       },
-      { ...DEFAULT_DECISION_SETTINGS, exitWindowMs },
+      settingsFor({ ...config.pace, exitWindowMs }),
     );
     return { at: now.toISOString(), vault, priced, worth, problem, decision };
   };

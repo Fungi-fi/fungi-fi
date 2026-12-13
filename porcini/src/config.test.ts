@@ -26,6 +26,7 @@ describe("loadConfig", () => {
   test("defaults", () => {
     const c = loadConfig({});
     expect(c.pollIntervalMs).toBe(300_000);
+    expect(c.pace).toEqual({ windowMs: 86_400_000, minHistoryMs: 3_600_000, exitWindowMs: 604_800_000 });
     expect(c.port).toBe(3000);
     expect(c.dbPath).toBe("./porcini.sqlite");
     expect(c.explicit).toEqual({ indexerUrl: undefined, yaciAdminUrl: undefined });
@@ -36,6 +37,21 @@ describe("loadConfig", () => {
     expect(c.explicit.indexerUrl).toBe("http://localhost:8080/api/v1");
     expect(c.pollIntervalMs).toBe(60_000);
     expect(c.port).toBe(4000);
+  });
+
+  test("a fast pace for the devnet, which can be changed", () => {
+    const fast = { windowMs: 300_000, minHistoryMs: 180_000, exitWindowMs: 600_000 };
+    expect(loadConfig({ PACE: "fast" })).toMatchObject({ pollIntervalMs: 60_000, pace: fast });
+    expect(loadConfig({ DEFAULT_PACE: "fast" }).pace).toEqual(fast);
+    expect(loadConfig({ DEFAULT_PACE: "fast", PACE: "normal" }).pollIntervalMs).toBe(300_000);
+    expect(loadConfig({ PACE: "fast", POLL_INTERVAL: "30s", EXIT_WINDOW: "20m" })).toMatchObject({ pollIntervalMs: 30_000, pace: { ...fast, exitWindowMs: 1_200_000 } });
+    expect(() => loadConfig({ PACE: "ludicrous" })).toThrow(/normal or fast/);
+    expect(() => loadConfig({ PACE: "fast", WINDOW: "soon" })).toThrow(/WINDOW: /);
+  });
+
+  test("refuses a window that never has the history it needs", () => {
+    expect(() => loadConfig({ PACE: "fast", POLL_INTERVAL: "5m" })).toThrow(/never has/);
+    expect(() => loadConfig({ WINDOW: "30m" })).toThrow(/MIN_HISTORY/);
   });
 
   test("rejects a bad port", () => {

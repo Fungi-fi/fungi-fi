@@ -118,6 +118,15 @@ describe("rebalance", () => {
     expect(Number(zap.quote.lp) / Number(lp)).toBeCloseTo(0.5, 1);
   });
 
+  it("leaves a pool that earns nothing for one that does, though not for ADA", () => {
+    const p1 = bigPool("01");
+    const at = [{ poolId: p1.poolId, lp: lpFor(p1, 20_000n) }];
+    const quiet = yieldOf(p1, 0);
+    expect(rebalance(at, rankPools([quiet]), DEFAULT_SETTINGS, 80_000n * ADA).decisions).toMatchObject([{ decision: "hold", reason: expect.stringMatching(/costs more than staying/) }]);
+    const r = rebalance(at, rankPools([quiet, yieldOf(bigPool("02"), 4e-5)]), DEFAULT_SETTINGS, 80_000n * ADA);
+    expect(r.decisions).toMatchObject([{ decision: "move", target: bigPool("02").poolId }]);
+  });
+
   it("stays where it is if the better pool can't be entered", () => {
     const p1 = bigPool("01");
     const ranked = rankPools([yieldOf(p1, 1e-6), yieldOf(bigPool("02"), 4e-5)]);

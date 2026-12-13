@@ -7,6 +7,7 @@ import type { Deployment } from "./deployment.js";
 import type { PoolState } from "./pools.js";
 import { dispatch, makeRoutes } from "./server.js";
 import { Poller } from "./poller.js";
+import { NORMAL } from "./test-fixtures.js";
 import { makeSnapshotTask } from "./snapshot.js";
 
 const config = { projectDir: "/nowhere", explicit: {} };
@@ -136,7 +137,7 @@ describe("HTTP routes", () => {
     });
     const poller = new Poller(task, 60_000);
     const routes = makeRoutes({
-      config: { ...config, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", dbPath: ":memory:" },
+      config: { ...config, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", pace: NORMAL, dbPath: ":memory:" },
       store,
       poller,
     });

@@ -43,6 +43,13 @@ export const DEFAULT_DECISION_SETTINGS: DecisionSettings = {
   stuckAfterMs: 600_000n,
 };
 
+/** The decision's settings for how long Porcini looks before it acts (config.ts). */
+export const settingsFor = (pace: Pick<DecisionSettings, "minHistoryMs" | "exitWindowMs">): DecisionSettings => ({
+  ...DEFAULT_DECISION_SETTINGS,
+  minHistoryMs: pace.minHistoryMs,
+  exitWindowMs: pace.exitWindowMs,
+});
+
 /** One order for Minswap: `just vault send <type>`, with the pool's index in the params. */
 export type Trade = {
   type: "zap-in" | "zap-out";
@@ -86,6 +93,7 @@ export type DecisionInput = {
   now: bigint;
 };
 
+const span = (ms: number) => (ms < 2 * DEFAULT_WINDOW_MS ? `${Math.round(ms / 60_000)} min` : `${(ms / DEFAULT_WINDOW_MS).toFixed(1)} days`);
 const ada = (x: bigint) => `${(Number(x) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 2 })} ADA`;
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
@@ -126,12 +134,16 @@ export function decide(input: DecisionInput, s: DecisionSettings = DEFAULT_DECIS
   const { params, datum } = v;
   const notes: string[] = [];
   const priced = pricePools(v, input.pools, now);
+  // The vault holds a trade's result against the oracle's price. What the pool moved since
+  // comes off `max_slippage`, and can leave too little to get out of a pool that falls.
+  const slip = params.maxSlippage;
+  const fresh = pricePools(v, input.pools, now, { num: slip.num, den: slip.den * 4n });
 
   const result = (action: Decision["action"], reason: string, uses: Iterable<number> = [], trades: Trade[] = []): Decision => ({
     action,
     reason,
     stalePrices: [...new Set(uses)].sort((a, b) => a - b).flatMap((pool) => {
-      const why = priced.get(pool)?.stale;
+      const why = (trades.length > 0 ? fresh : priced).get(pool)?.stale;
       return why ? [{ pool, why }] : [];
     }),
     trades: [...trades].sort((a, b) => a.pool - b.pool),
@@ -175,7 +187,7 @@ export function decide(input: DecisionInput, s: DecisionSettings = DEFAULT_DECIS
     if (quiet * 2n > params.escapeTimeout) return result("settle", `${reason}; the manager was last active ${quiet / 60_000n} min ago`, held);
     return result("hold", reason);
   };
-  const listed = new Map([...priced.values()].map((p) => [p.config.poolId, p]));
+  const listed = new Map([...fresh.values()].map((p) => [p.config.poolId, p]));
   const ofVault = (ys: readonly YieldResult[]) => ys.filter((y) => listed.has(y.ok ? y.yield.poolId : y.poolId));
   const leaveSettings: StrategySettings = { ...s, minHistoryMs: s.exitWindowMs / 2 };
   const toLeave = rankPools(ofVault(input.exitYields), leaveSettings);
@@ -221,8 +233,7 @@ function agreeing(short: readonly Ranked[], long: readonly Ranked[], minHistoryM
     .map((r): Ranked => {
       const l = byId.get(r.poolId);
       if (r.netApy === null || !l?.yield || l.netApy === null || l.yield.elapsedMs < minHistoryMs || l.netApy >= r.netApy) return r;
-      const days = (l.yield.elapsedMs / DEFAULT_WINDOW_MS).toFixed(1);
-      const reasons = r.netApy > 0 && l.netApy <= 0 ? [...r.reasons, `net APY ${(l.netApy * 100).toFixed(2)}% over ${days} days`] : r.reasons;
+      const reasons = r.netApy > 0 && l.netApy <= 0 ? [...r.reasons, `net APY ${(l.netApy * 100).toFixed(2)}% over ${span(l.yield.elapsedMs)}`] : r.reasons;
       return { ...r, netApy: l.netApy, reasons, eligible: reasons.length === 0 };
     })
     .sort((a, b) => Number(b.eligible) - Number(a.eligible) || (b.netApy ?? -Infinity) - (a.netApy ?? -Infinity));

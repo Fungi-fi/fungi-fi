@@ -23,12 +23,15 @@ test: _install
 
 # Wait for the devnet (`just -f devnet/Justfile dev`, in another terminal) to be
 # up and producing blocks, then start the server. Long-running: Ctrl-C to stop.
+#
+# It decides at a fast pace: a poll every minute, pools entered on their last 5 minutes
+# and left on their last 10. PACE=normal, here or in .env, gives that of real pools.
 dev: _install
     @node scripts/wait-for-devnet.mjs
-    npm run --silent start
+    DEFAULT_PACE=fast npm run --silent start
 
-# Start the server now, without waiting for the devnet (runs are recorded as
-# skipped until it is up).
+# Start the server now, at the normal pace and without waiting for the devnet
+# (runs are recorded as skipped until it is up).
 start: _install
     npm run --silent start
 
@@ -38,7 +41,7 @@ start: _install
 #   just -f porcini/Justfile report backtest --ada 10000 --since 1h [--window 1h]
 #   just -f porcini/Justfile report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
 report *args: _install
-    @npx tsx src/report-cli.ts {{args}}
+    @DEFAULT_PACE=fast npx tsx src/report-cli.ts {{args}}
 
 clean:
     @rm -rf node_modules
