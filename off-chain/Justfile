@@ -109,10 +109,10 @@ minswap-liquidity *args: _install
 minswap-user-flow *args: _install
     npx tsx minswap/user-flow.ts {{args}}
 
-# Simulated trading on one devnet pool (spec/devnet-simulation.md): random traders
+# Simulated trading on devnet pools (spec/devnet-simulation.md): random traders
 # (accounts 5-19) swap, chaining up to --chain orders each, and the batcher
 # (account 1) fills them. Submits on the devnet; run --plan only prints draws.
-#   just minswap-simulate run [--token TKN0] [--minutes 5 | --orders N | --forever] [--rate 20] [--chain 3]
+#   just minswap-simulate run [--token TKN0[,TKN1…]] [--minutes 5 | --orders N | --forever] [--rate 20] [--chain 3]
 #                             [--batch-every 2] [--max-per-batch 10] [--cancel-after 5] [--seed S] [--no-anchor] [--plan]
 #   just minswap-simulate start [the run options]      (background service, --forever by default)
 #   just minswap-simulate stop | status | logs [-f]
@@ -138,7 +138,10 @@ minswap-script-wallet *args: _install
 #   just vault send zap-in TKN0 200 [zap-out TKN1 all …] [--slippage 1] [--killable]
 #   just vault deposit 100 | withdraw <shares|all> | cancel-order | exit <shares|all>   [--account N]
 #   just vault params [--paused true|false] [--escape-minutes N]
-#   just vault keeper [--porcini URL] [--every 15]     (do what Porcini decides, asking before each transaction)
+#   just vault keeper [--porcini URL] [--every 15] [--yes]   (do what Porcini decides, asking before each transaction;
+#                       --yes: without asking)
+#   just vault scenario [deposit] [invest] [withdraw] [runaway] [return] [--trend up|down] [--timeout 20]
+#                       (users and traders do something, and the vault should react: needs Porcini and the keeper)
 vault *args: _install
     npx tsx vault/cli.ts {{args}}
 

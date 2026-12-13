@@ -123,7 +123,7 @@ export async function makeWorld(
   opts: { pools?: readonly TestPool[]; seedAda?: bigint; params?: Partial<ParamsDatum> } = {},
 ) {
   const pools = opts.pools ?? POOLS;
-  const { chain, batcher, manager, user, other, d, minswapRefs } = await makeMinswap(parts, pools);
+  const { chain, walletOf, batcher, manager, user, other, d, minswapRefs } = await makeMinswap(parts, pools);
 
   /** Every transaction, with what it cost. */
   const receipts: Receipt[] = [];
@@ -158,6 +158,9 @@ export async function makeWorld(
     /** The same vault, for another way to run it. */
     open: (over: Partial<SessionConfig>) => openVault({ ...config, ...over }),
     chain,
+    walletOf,
+    d,
+    minswapRefs,
     receipts,
     batcher,
     manager,

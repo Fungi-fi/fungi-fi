@@ -48,7 +48,7 @@ import {
   type VaultRefs,
 } from "./txs.js";
 
-type Wallet = Client.SigningClient;
+export type Wallet = Client.SigningClient;
 
 /** A transaction that was submitted and confirmed, and what it cost. */
 export type Receipt = { label: string; txHash: string; fee: bigint; size: number; mem: bigint; steps: bigint };

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { unitOf } from "../minswap/pool.js";
 import { makeWorld, worldParts, type World } from "./fixture.js";
-import { parseDecision, runKeeper, type Answer } from "./keeper.js";
+import { parseDecision, reasonsOf, runKeeper, type Answer } from "./keeper.js";
 import type { Step } from "./session.js";
 import { refOf } from "./txs.js";
 
@@ -21,6 +21,7 @@ describe("parseDecision", () => {
     expect(parseDecision(JSON.parse(JSON.stringify(valid)))).toEqual({
       vault: "ab#0", action: "send", reason: "r", stalePrices: [{ pool: 0, why: "old" }],
       trades: [{ type: "zap-in", pool: 1, poolId: "ee", amount: 300n, reason: "x" }],
+      notes: [],
     });
   });
   const trade = valid.trades[0]!;
@@ -38,6 +39,15 @@ describe("parseDecision", () => {
     ["no reason", { ...valid, reason: undefined }],
   ])("refuses %s", (_, x) => {
     expect(() => parseDecision(x)).toThrow(/isn't a decision/);
+  });
+});
+
+describe("reasonsOf", () => {
+  it("says in a line that an input is gone, and leaves the rest as it is", () => {
+    const ref = `${"0d".repeat(32)}#1`;
+    const node = new Error(`non 2xx status code : {"message":"{\\"reason\\" : \\"Unknown transaction input (missing from UTxO set): ${ref}\\"}"}`);
+    expect(reasonsOf(new Error("Script evaluation failed", { cause: node }))).toEqual([`${ref} was spent by someone else just before`]);
+    expect(reasonsOf(new Error("a", { cause: new Error("b", { cause: new Error("a") }) }))).toEqual(["a", "b"]);
   });
 });
 
@@ -172,10 +182,11 @@ describe.skipIf(!parts)("the keeper", () => {
 
   it("tries an approved transaction again, without another question, but not forever", async () => {
     const w = await makeWorld(parts!);
-    const a = await play(w, [zapIn(), end], ["yes"], 2);
+    const a = await play(w, [zapIn(), end], ["yes"], 9);
     expect(a.sent).toEqual(["rebalance: zap-in"]);
+    expect(a.log.match(/It failed/g)).toHaveLength(1); // said once
     expect(a.log).toMatch(/the node refused it\n {2}because: an input is gone/);
-    const b = await play(w, [{ action: "cancel" }, { action: "cancel" }, end], ["yes"], 9);
+    const b = await play(w, [{ action: "cancel" }, { action: "cancel" }, end], ["yes"], 10);
     expect(b.sent).toEqual([]);
     expect(b.asked).toHaveLength(1);
   }, 60_000);
@@ -187,7 +198,8 @@ describe.skipIf(!parts)("the keeper", () => {
     expect((await play(w, [other, end], [])).log).toMatch(/isn't the vault's/);
     // Over max_weight: the planner says so, and nobody is asked
     const much = await play(w, [zapIn(900n * ADA), zapIn(900n * ADA), end], []);
-    expect(much.log.match(/over 50% of the NAV/g)).toHaveLength(1);
+    expect(much.log.match(/Trying again/g)).toHaveLength(1);
+    expect(much.log).toMatch(/over 50% of the NAV/);
     expect((await play(w, [{ action: "nonsense" }, end], [])).log).toMatch(/isn't a decision/);
   }, 60_000);
 });

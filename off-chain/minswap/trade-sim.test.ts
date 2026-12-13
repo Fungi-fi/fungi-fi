@@ -95,6 +95,16 @@ describe("drawing a trade", () => {
     expect(drawTrade(rng, { lovelace: DEFAULT_TRADE_RULES.adaFloor, token: 10n ** 12n }, p.view, spotPrice(p.view))).toBeNull();
   });
 
+  it("pushes the price one way with a trend, wherever it is", () => {
+    const p = pool();
+    const buys = (trend: "up" | "down", anchor: number) => {
+      const rng = seededRandom("trend");
+      return Array.from({ length: 500 }, () => drawTrade(rng, RICH, p.view, anchor, { ...DEFAULT_TRADE_RULES, trend })!).filter((t) => t.aToB).length;
+    };
+    expect(buys("up", spotPrice(p.view) / 2)).toBeGreaterThan(420);
+    expect(buys("down", spotPrice(p.view) * 2)).toBeLessThan(80);
+  });
+
   it("never sells a token the trader doesn't hold", () => {
     const p = pool();
     const rng = seededRandom("no-token");

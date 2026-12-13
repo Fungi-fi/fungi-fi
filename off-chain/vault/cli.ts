@@ -18,8 +18,12 @@
 //   cancel                                cancel the vault's orders on Minswap
 //   settle                                value the vault, and fill users' orders
 //   params [--paused true|false] [--escape-minutes N]
-//   keeper [--porcini http://127.0.0.1:3000] [--every 15]
+//   keeper [--porcini http://127.0.0.1:3000] [--every 15] [--yes]
 //                                         do what Porcini decides, and ask before each transaction
+//                                         (--yes: agree to all of them, without anyone there)
+//   scenario [deposit] [invest] [withdraw] [runaway] [return]   (all, in this order)
+//            [--pool TKN0] [--trend down] [--timeout 20] [--account 5]
+//                                         users and traders do something, and the vault should react
 //
 // Minswap's batcher (account 1):
 //   batch                                 fill the vault's orders
@@ -33,8 +37,10 @@
 // doesn't submit it.
 //
 // Devnet only: its oracle is a wallet, and the contracts aren't audited.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 import { Address, Assets, Transaction, TransactionHash, type Client } from "@evolution-sdk/evolution";
 
@@ -50,7 +56,8 @@ import { topupOnDevnet } from "../src/node.js";
 import { defaultParams } from "./config.js";
 import type { ParamsDatum, Rational } from "./data.js";
 import { runFlow } from "./flow.js";
-import { reasonsOf, runKeeper, type Answer } from "./keeper.js";
+import { parseDecision, reasonsOf, runKeeper, type Answer } from "./keeper.js";
+import { depositFor, printResults, runScenario, SCENES, type Market, type Scene } from "./scenario.js";
 import type { DexAction, PricedPool } from "./plan.js";
 import { deriveVault, WITHDRAW_SCRIPTS } from "./scripts.js";
 import {
@@ -101,7 +108,7 @@ const BATCHER_ACCOUNT = 1;
 const USER_ACCOUNT = 5;
 const COMMANDS = [
   "setup", "flow", "status", "prices", "send", "collect", "cancel", "settle", "params", "batch",
-  "deposit", "withdraw", "cancel-order", "exit", "keeper",
+  "deposit", "withdraw", "cancel-order", "exit", "keeper", "scenario",
 ] as const;
 
 function usage(msg?: string): never {
@@ -129,12 +136,16 @@ const opts = {
   paused: flag("paused"),
   porcini: flag("porcini"),
   every: flag("every"),
+  yes: has("yes"),
+  trend: flag("trend"),
+  timeout: flag("timeout"),
 };
 const [command, ...rest] = argv;
 if (!(COMMANDS as readonly string[]).includes(command ?? "")) usage(command && `unknown command "${command}"`);
 const unknown = rest.find((a) => a.startsWith("--"));
 if (unknown) usage(`unknown option ${unknown}`);
-if (command !== "send" && rest.length > (["deposit", "withdraw", "exit"].includes(command!) ? 1 : 0)) usage(`too many arguments: ${rest.join(" ")}`);
+if (opts.yes && command !== "keeper") usage("--yes is for the keeper");
+if (command !== "send" && command !== "scenario" && rest.length > (["deposit", "withdraw", "exit"].includes(command!) ? 1 : 0)) usage(`too many arguments: ${rest.join(" ")}`);
 
 /** A decimal number as a fraction, without going through a float. */
 function decimal(s: string, what: string): Rational {
@@ -486,39 +497,64 @@ async function askOnTerminal(step: Step, receipt: Receipt): Promise<Answer> {
   }
 }
 
+/** Agree to everything, and say to what (`keeper --yes`). */
+async function agree(step: Step, receipt: Receipt): Promise<Answer> {
+  for (const l of describe(step, receipt)) console.log(`  - ${l}`);
+  console.log("Sending it (--yes)");
+  return "yes";
+}
+
+const PORCINI = `${(opts.porcini ?? (process.env.PORCINI_URL?.trim() || "http://127.0.0.1:3000")).replace(/\/+$/, "")}/vault/decision`;
+
+/** What Porcini decides now, as it came. */
+async function askPorcini(): Promise<unknown> {
+  let r: Response;
+  try {
+    r = await fetch(PORCINI, { signal: AbortSignal.timeout(30_000) });
+  } catch (e) {
+    throw new Error(`Porcini doesn't answer at ${PORCINI}: start it with \`just -f porcini/Justfile dev\``, { cause: e });
+  }
+  const body: unknown = await r.json().catch(() => undefined);
+  if (!r.ok) throw new Error(`Porcini can't decide: ${(body as { error?: string } | undefined)?.error ?? `HTTP ${r.status}`}`);
+  return body;
+}
+
+/** Ctrl-C or SIGTERM stops, and a second one exits at once. npx passes the first on again, so that one doesn't count. */
+function onInterrupt(message: string, stop: () => void) {
+  let first: number | undefined;
+  const interrupted = () => {
+    if (first !== undefined) {
+      if (Date.now() - first > 1_000) process.exit(130);
+      return;
+    }
+    first = Date.now();
+    console.log(`\n${message}`);
+    stop();
+  };
+  process.on("SIGINT", interrupted);
+  process.on("SIGTERM", interrupted);
+}
+
 async function keeper() {
   if (dryRun) usage("the keeper has no --dry-run: it shows each transaction, and sends nothing without a yes");
-  if (!process.stdin.isTTY) usage("the keeper asks before each transaction, so it has to run in a terminal");
-  const url = `${(opts.porcini ?? (process.env.PORCINI_URL?.trim() || "http://127.0.0.1:3000")).replace(/\/+$/, "")}/vault/decision`;
+  if (!opts.yes && !process.stdin.isTTY) usage("the keeper asks before each transaction, so it has to run in a terminal (or agree to all of them with --yes)");
   const everyMs = Number(scaled(opts.every ?? "15", 1_000n, "--every"));
   if (everyMs < 1_000) usage("--every takes a second or more");
 
   let stop = false;
   let wake = () => {};
-  process.on("SIGINT", () => {
-    if (stop) process.exit(130);
+  onInterrupt("stopping (again to not wait for the transaction that is on its way, if there is one)", () => {
     stop = true;
-    console.log("\nstopping (again to not wait for the transaction that is on its way, if there is one)");
     wake();
   });
-  console.log(`Following ${url}, as the manager: nothing is sent without a yes. Ctrl-C stops.`);
+  console.log(`Following ${PORCINI}, as the manager: ${opts.yes ? "everything it decides is sent, without asking" : "nothing is sent without a yes"}. Ctrl-C stops.`);
   await runKeeper({
     open,
-    decision: async () => {
-      let r: Response;
-      try {
-        r = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-      } catch (e) {
-        throw new Error(`Porcini doesn't answer at ${url}: start it with \`just -f porcini/Justfile dev\``, { cause: e });
-      }
-      const body: unknown = await r.json().catch(() => undefined);
-      if (!r.ok) throw new Error(`Porcini can't decide: ${(body as { error?: string } | undefined)?.error ?? `HTTP ${r.status}`}`);
-      return body;
-    },
-    ask: askOnTerminal,
+    decision: askPorcini,
+    ask: opts.yes ? agree : askOnTerminal,
     log: (l) => {
       console.log(l);
-      if (l.startsWith("wait:")) console.log("  on the devnet, `just vault batch` in another terminal fills the orders");
+      if (l.startsWith("wait:")) console.log("  on the devnet, the trading simulator fills the orders, or `just vault batch` in another terminal");
     },
     sleep: (ms) =>
       new Promise((resolve) => {
@@ -533,8 +569,109 @@ async function keeper() {
   process.exit(0);
 }
 
+// ---------- scenarios ----------
+
+const SIMULATOR_DIR = `${DEVNET_DIR}simulator/`;
+
+/** The traders and the batcher, as another process: `minswap/simulate.ts run`. */
+async function startTraders(token: string, m: Market) {
+  mkdirSync(SIMULATOR_DIR, { recursive: true });
+  const log = `${SIMULATOR_DIR}scenario.log`;
+  const fd = openSync(log, "w");
+  const args = ["run", "--forever", "--token", token, "--rate", String(m.ordersPerMinute), ...(m.trend ? ["--trend", m.trend] : [])];
+  // Its own process group: Ctrl-C here must not cut its orders off
+  const child = spawn(process.execPath, ["--import", "tsx", "minswap/simulate.ts", ...args], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    detached: true,
+    stdio: ["ignore", fd, fd],
+  });
+  closeSync(fd);
+  const ended = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  // If this has to exit first, they still finish their orders by themselves
+  const kill = () => child.kill("SIGTERM");
+  process.once("exit", kill);
+  console.log(`traders: ${args.slice(2).join(" ")}; their log is ${log}`);
+  return {
+    problem: () => (child.exitCode === null && child.signalCode === null ? undefined : readFileSync(log, "utf8").trim().split("\n").slice(-3).join(" / ")),
+    async stop() {
+      if (child.exitCode === null && child.signalCode === null) {
+        console.log("stopping the traders: their last orders are filled or cancelled first");
+        child.kill("SIGTERM");
+        await ended;
+      }
+      process.off("exit", kill);
+    },
+  };
+}
+
+async function scenario() {
+  if (dryRun) usage("scenario has no --dry-run: it waits for what happens on the chain");
+  const unknown = rest.filter((x) => !(SCENES as readonly string[]).includes(x));
+  if (unknown.length > 0) usage(`unknown scene ${unknown.join(", ")}: there are ${SCENES.join(", ")}`);
+  const scenes = rest.length > 0 ? (rest as Scene[]) : SCENES;
+  const trend = opts.trend ?? "down";
+  if (trend !== "up" && trend !== "down") usage("--trend is up or down");
+  const timeoutMs = Number(scaled(opts.timeout ?? "20", 60_000n, "--timeout"));
+
+  const service = `${SIMULATOR_DIR}service.json`;
+  if (existsSync(service)) {
+    const { pid } = JSON.parse(readFileSync(service, "utf8")) as { pid: number };
+    let runs = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      runs = false;
+    }
+    if (runs) usage("the trading simulator runs, and the scenes have their own traders: run `just -f off-chain/Justfile minswap-simulate stop` first");
+  }
+  parseDecision(await askPorcini()); // it has to be there
+
+  const s = await open();
+  const label = opts.pool ?? "TKN0";
+  const token = unitOf(tokenOf(label));
+  const { params, vault } = await s.state();
+  const pool = params.datum.pools.findIndex((p) => unitOf(p.assetB) === token);
+  if (pool < 0) usage(`the vault has no ADA/${label} pool`);
+  const wallet = await user(scenes.includes("deposit") ? depositFor(vault.datum.nav) + 100_000_000n : undefined);
+  await topUp(walletFor(BATCHER_ACCOUNT), 100_000_000n);
+
+  let stop = false;
+  let wake = () => {};
+  onInterrupt("stopping (again to not wait for the traders)", () => {
+    stop = true;
+    wake();
+  });
+  console.log(`Scenes: ${scenes.join(", ")}. Keep \`just vault keeper\` open in another terminal, and answer what it asks.`);
+  const results = await runScenario(
+    {
+      session: s,
+      user: wallet,
+      fee: FEE,
+      pool,
+      trend,
+      shares: async () => (await wallet.getWalletUtxos()).reduce((t, u) => t + Assets.getByUnit(u.assets, unitOf(s.scripts.shares)), 0n),
+      trade: (m) => startTraders(label, m),
+      decision: askPorcini,
+      log: console.log,
+      sleep: (ms) =>
+        new Promise((resolve) => {
+          const t = setTimeout(resolve, ms);
+          wake = () => (clearTimeout(t), resolve());
+        }),
+      now: Date.now,
+      stopped: () => stop,
+      everyMs: 5_000,
+      timeoutMs,
+    },
+    scenes,
+  );
+  console.log(`\n${printResults(results, scenes).join("\n")}`);
+  process.exit(results.length === scenes.length && results.every((r) => r.ok) ? 0 : 1);
+}
+
 const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
   keeper,
+  scenario,
   setup,
   status,
   send,

@@ -16,7 +16,7 @@ import { refOf } from "./txs.js";
 
 const ACTIONS = ["wait", "collect", "cancel", "settle", "raise-cash", "send", "hold"] as const;
 
-/** GET /vault/decision (spec/porcini.md), without what isn't used here. */
+/** GET /vault/decision (spec/porcini.md). */
 export type Decision = {
   /** The vault's UTxO that it was decided on. */
   vault: string;
@@ -24,6 +24,8 @@ export type Decision = {
   reason: string;
   stalePrices: { pool: number; why: string }[];
   trades: { type: "zap-in" | "zap-out"; pool: number; poolId: string; amount: bigint; reason: string }[];
+  /** What was considered and left, and why. */
+  notes: string[];
 };
 
 /** Reads a decision, and refuses anything else: it's about to become a transaction. */
@@ -57,6 +59,7 @@ export function parseDecision(x: unknown): Decision {
       return { pool: index(pool), why: text(why, "a stale price") };
     }),
     trades,
+    notes: list(d.notes ?? [], "notes").map((n) => text(n, "a note")),
   };
 }
 
@@ -122,12 +125,17 @@ class Approved extends Error {}
 /** The vault, or a user's order, isn't what it was: Porcini has to decide again. */
 class Outdated extends Error {}
 
-/** An error with its causes, each once. */
+/**
+ * An error with its causes, each once. The devnet's node answers with pages of JSON: the
+ * usual one, for an input that someone else spent first, is said in a line.
+ */
 export function reasonsOf(e: unknown): string[] {
   const reasons: string[] = [];
   for (let x = e as { message?: string; cause?: unknown } | undefined; x?.message; x = x.cause as typeof x) {
     if (!reasons.includes(x.message)) reasons.push(x.message);
   }
+  const gone = /Unknown transaction input[^:]*: ([0-9a-f]{64}#\d+)/.exec(reasons.join("\n"));
+  if (gone) return [`${gone[1]} was spent by someone else just before`];
   return reasons;
 }
 
@@ -145,9 +153,17 @@ export type KeeperConfig = {
   everyMs: number;
 };
 
-/** A transaction that was turned down, or that keeps failing, isn't tried again for this long. */
+/** A transaction that was turned down isn't asked about again for this long. */
 const SNOOZE_MS = 300_000;
-const ATTEMPTS = 3;
+/** One that keeps failing is left for this long. */
+const FAILED_MS = 30_000;
+/**
+ * Every trade replaces the pool that the vault's transactions refer to, so on a busy pool many
+ * are too late. An approved one can be sent again: all of them spend the same.
+ */
+const SENDS = 10;
+/** One that can't even be built more likely has a reason. */
+const BUILDS = 3;
 
 export async function runKeeper(k: KeeperConfig): Promise<void> {
   let approved: Shown | undefined;
@@ -172,7 +188,8 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
   /** Ask about a transaction, and send it. Once approved, it's tried again if someone else used the pool first. */
   const carryOut = async (run: () => Promise<unknown>): Promise<"done" | "no" | "quit" | "failed"> => {
     approved = undefined;
-    for (let failures = 0; ; ) {
+    let said = "";
+    for (let [sends, builds] = [0, 0]; ; ) {
       if (k.stopped()) return "quit";
       sending = false;
       try {
@@ -186,15 +203,20 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
           return "done";
         }
         const why = reasonsOf(e).join("\n  because: ");
-        if (approved && !sending) {
+        if (sending) [sends, builds] = [sends + 1, 0];
+        else builds++;
+        if (approved && builds >= BUILDS) {
           k.log(`It can't be built any more, so it wasn't sent: ${why}\nLooking again.`);
           return "done";
         }
-        k.log(`It failed: ${why}`);
-        // Nobody was asked about it, or it was tried enough
-        if (!sending || ++failures >= ATTEMPTS) return "failed";
-        k.log("Trying again, as someone else may have used the pool first.");
-        await k.sleep(2_000);
+        const last = sends >= SENDS || builds >= BUILDS;
+        // The same reason again may name another UTxO
+        const gist = why.replace(/[0-9a-f]{16,}(#\d+)?/g, "…");
+        if (gist !== said || last) k.log(`It failed: ${why}`);
+        if (last) return "failed";
+        if (gist !== said) k.log(`Trying again, as someone else may have used the pool first${approved ? ": you don't have to answer again" : ""}.`);
+        said = gist;
+        await k.sleep(1_000);
       }
     }
   };
@@ -240,7 +262,9 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
       if (isSnoozed(pricesKey)) return false;
       if (published === pricesKey) {
         say(`The prices were published, and Porcini still can't use them: ${d.stalePrices.map((p) => `pool ${p.pool}, ${p.why}`).join("; ")}`);
-        snoozed.set(pricesKey, k.now() + SNOOZE_MS);
+        // The pool may have moved again already
+        snoozed.set(pricesKey, k.now() + FAILED_MS);
+        published = undefined;
         return false;
       }
       said = "";
@@ -248,7 +272,7 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
       k.log(`First, the prices: ${d.stalePrices.map((p) => `pool ${p.pool}, ${p.why}`).join("; ")}`);
       const result = await carryOut(() => s.publishPrices());
       if (result === "quit") return "quit";
-      if (result !== "done") snoozed.set(pricesKey, k.now() + SNOOZE_MS);
+      if (result !== "done") snoozed.set(pricesKey, k.now() + (result === "no" ? SNOOZE_MS : FAILED_MS));
       if (result === "no") k.log("Left. It's asked again in 5 minutes, or when something changes.");
       published = result === "done" ? pricesKey : undefined;
       return result === "done" || (result === "no" && d.action === "collect");
@@ -272,8 +296,8 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
     const result = await carryOut(run);
     if (result === "quit") return "quit";
     if (result === "done") return true;
-    snoozed.set(key, k.now() + SNOOZE_MS);
-    k.log(`${result === "no" ? "Left. It's asked" : "It's tried"} again in 5 minutes, or when something changes.`);
+    snoozed.set(key, k.now() + (result === "no" ? SNOOZE_MS : FAILED_MS));
+    k.log(result === "no" ? "Left. It's asked again in 5 minutes, or when something changes." : "It's tried again in 30 seconds.");
     return false;
   };
 

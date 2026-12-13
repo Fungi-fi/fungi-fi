@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Address, Assets } from "@evolution-sdk/evolution";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { refOf } from "./txs.js";
 import { makeMinswap, TOKEN_A, worldParts, type TestPool } from "./fixture.js";
 
 const parts = worldParts();
@@ -145,6 +146,26 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   // It can't ask here, so it doesn't start
   expect(await cli("keeper")).toMatchObject({ code: 1, out: expect.stringMatching(/has to run in a terminal/) });
   expect(await cli("keeper", "--dry-run")).toMatchObject({ code: 1, out: expect.stringMatching(/no --dry-run/) });
+  expect((await cli("settle", "--yes")).out).toMatch(/--yes is for the keeper/);
+  // With --yes nobody has to be there. Porcini is played by this: one transaction, and then it's stopped
+  const settles = () => saved().txs.filter((t) => t.label.startsWith("settle")).length;
+  const settled = settles();
+  let looks = 0;
+  vi.stubGlobal("fetch", async () => {
+    const utxos = await m.chain.read.getUtxos(Address.fromBech32(onChain!.vaultAddress!));
+    const vault = utxos.find((u) => Assets.getByUnit(u.assets, onChain!.vaultToken!) === 1n)!;
+    if (looks++ > 0) process.emit("SIGTERM");
+    return Response.json({
+      vault: refOf(vault), action: looks === 1 ? "settle" : "hold", reason: "because", stalePrices: [], trades: [], notes: [],
+    });
+  });
+  const had = (["SIGINT", "SIGTERM"] as const).map((s) => [s, process.listeners(s)] as const);
+  const kept = await cli("keeper", "--yes", "--every", "1");
+  vi.unstubAllGlobals();
+  for (const [s, before] of had) for (const l of process.listeners(s)) if (!before.includes(l as never)) process.off(s, l as never);
+  expect(kept.out).toMatch(/without asking[\s\S]*value the vault at[\s\S]*Sending it \(--yes\)[\s\S]*the keeper stopped/);
+  expect(settles()).toBe(settled + 1);
+
   expect((await cli("exit", "all")).out).toMatch(/the manager is active/);
   m.chain.advance(150_000n);
   await ok("exit", "all");

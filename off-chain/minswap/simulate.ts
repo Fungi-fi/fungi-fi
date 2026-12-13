@@ -1,5 +1,5 @@
 // Devnet trading simulator (spec/devnet-simulation.md): random trader wallets
-// swap on one Minswap pool, and the devnet batcher fills their orders.
+// swap on one or more Minswap pools, and the devnet batcher fills their orders.
 //
 //   npx tsx minswap/simulate.ts <command> …     (from off-chain/; or `just minswap-simulate …`)
 //
@@ -15,15 +15,16 @@
 //   logs [-f]          the service's log (-f follows it)
 //
 // Options:
-//   --token TKNi          the pool is ADA/TKNi (default TKN0)
+//   --token TKNi[,TKNj…]  the pools are ADA/TKNi, … (default TKN0); each order is for one at random
 //   --minutes M | --orders N | --forever     when to stop (default: 5 minutes)
-//   --rate R              orders per minute, a Poisson process (default 20)
+//   --rate R              orders per minute on all pools together, a Poisson process (default 20)
 //   --chain K             unconfirmed orders one trader may have in flight (default 3)
 //   --batch-every S       seconds between the batcher's looks at the pool (default 2)
 //   --max-per-batch N     orders in one batch at most (default 10; halved if a batch won't build)
 //   --cancel-after MIN    a trader cancels its order still pending after MIN minutes (default 5)
 //   --seed S              the trade draws' seed (default: fresh)
 //   --no-anchor           a pure random walk instead of leaning back to the starting price
+//   --trend up|down       push the price one way: 9 trades in 10 buy the token, or sell it
 //
 // The traders are accounts 5 to 19 with the holdings `just minswap-traders
 // distribute` gave them (deployed/devnet/traders.json); the batcher is account
@@ -49,6 +50,7 @@ import { loadLedger, loadTokenConfig, TOKEN_LEDGER } from "./test-tokens.js";
 import {
   DEFAULT_TRADE_RULES,
   drawTrade,
+  eventsOf,
   nextArrivalMs,
   poolGrowth,
   selectFillable,
@@ -86,6 +88,7 @@ const follow = (() => {
   if (i >= 0) argv.splice(i, 1);
   return i >= 0;
 })();
+const trendArg = flag("trend");
 const tokenArg = flag("token") ?? "TKN0";
 const minutesArg = flag("minutes");
 const ordersArg = flag("orders");
@@ -100,8 +103,8 @@ const [command, ...extra] = argv;
 function usage(msg?: string): never {
   if (msg) console.error(msg);
   console.error(
-    "usage: npx tsx minswap/simulate.ts run [--token TKNi] [--minutes M | --orders N | --forever] [--rate R] [--chain K]\n" +
-      "                                   [--batch-every S] [--max-per-batch N] [--cancel-after MIN] [--seed S] [--no-anchor] [--plan]\n" +
+    "usage: npx tsx minswap/simulate.ts run [--token TKNi[,TKNj…]] [--minutes M | --orders N | --forever] [--rate R] [--chain K]\n" +
+      "                                   [--batch-every S] [--max-per-batch N] [--cancel-after MIN] [--seed S] [--no-anchor | --trend up|down] [--plan]\n" +
       "       npx tsx minswap/simulate.ts start [the run options]\n" +
       "       npx tsx minswap/simulate.ts stop | status | logs [-f]",
   );
@@ -109,6 +112,8 @@ function usage(msg?: string): never {
 }
 if (!COMMANDS.includes(command as Command)) usage(command ? `unknown command "${command}"` : undefined);
 if (extra.length > 0) usage(`unknown arguments: ${extra.join(" ")}`);
+const trend: "up" | "down" | undefined = trendArg === undefined || trendArg === "up" || trendArg === "down" ? trendArg : usage("--trend is up or down");
+if (trend && noAnchor) usage("give at most one of --trend and --no-anchor");
 if ([minutesArg, ordersArg, forever || undefined].filter((x) => x !== undefined).length > 1) {
   usage("give at most one of --minutes, --orders and --forever");
 }
@@ -229,24 +234,41 @@ async function run() {
   if (network !== "devnet") usage(`the simulator runs on the devnet only (this is ${network}): it submits every order and batch`);
 
   const config = loadTokenConfig();
-  const spec = config.tokens.find((t) => t.label === tokenArg);
-  if (!spec) usage(`no test token ${tokenArg} (devnet-tokens.json has ${config.tokens.map((t) => t.label).join(", ")})`);
-  const policyId = loadLedger()?.tokens[String(spec.index)]?.policyId;
-  if (!policyId) usage(`${tokenArg} isn't minted on this devnet (${TOKEN_LEDGER})`);
-  const token = { policyId, tokenName: "" };
-  const tokenUnit = unitOf(token);
-  const lpName = lpAssetName(ADA, token);
-  const lpUnit = d.hashes.authenPolicyId + lpName;
+  const labels = tokenArg.split(",");
+  if (new Set(labels).size !== labels.length) usage("--token has the same token twice");
 
   const record = loadTraderRecord();
   if (!record) usage(`no trader record (${TRADER_RECORD}): run \`just -f off-chain/Justfile minswap-traders distribute --submit\` first`);
 
-  let pool = await findPool(read, d, lpName);
-  if (!pool) usage(`no ADA/${tokenArg} pool on this devnet`);
-  const anchor = spotPrice(pool.view);
+  /** One pool that the traders use. */
+  type Market = {
+    label: string;
+    tokenUnit: string;
+    lpName: string;
+    lpUnit: string;
+    /** As the batcher last left it. */
+    pool: PoolUtxo;
+    /** The price when the run started. */
+    anchor: number;
+  };
+  const markets: Market[] = [];
+  for (const label of labels) {
+    const spec = config.tokens.find((t) => t.label === label);
+    if (!spec) usage(`no test token ${label} (devnet-tokens.json has ${config.tokens.map((t) => t.label).join(", ")})`);
+    const policyId = loadLedger()?.tokens[String(spec.index)]?.policyId;
+    if (!policyId) usage(`${label} isn't minted on this devnet (${TOKEN_LEDGER})`);
+    const token = { policyId, tokenName: "" };
+    const lpName = lpAssetName(ADA, token);
+    const pool = await findPool(read, d, lpName);
+    if (!pool) usage(`no ADA/${label} pool on this devnet`);
+    markets.push({ label, tokenUnit: unitOf(token), lpName, lpUnit: d.hashes.authenPolicyId + lpName, pool, anchor: spotPrice(pool.view) });
+  }
+  const several = markets.length > 1;
+  const names = markets.map((m) => `ADA/${m.label}`).join(", ");
   const seed = seedArg ?? newSeed();
   const rng = seededRandom(seed);
-  const rules = noAnchor ? { ...DEFAULT_TRADE_RULES, anchorStrength: 0 } : DEFAULT_TRADE_RULES;
+  const rules = { ...DEFAULT_TRADE_RULES, ...(noAnchor ? { anchorStrength: 0 } : {}), trend };
+  const leaning = noAnchor ? " (no anchor)" : trend ? ` (the price goes ${trend})` : "";
 
   type TraderState = {
     account: number;
@@ -278,7 +300,9 @@ async function run() {
     }),
   );
   const byKey = new Map(traders.map((t) => [t.keyHash, t]));
-  const holdings = (utxos: readonly UTxO.UTxO[]): Holdings => {
+  /** One draw more only if there is a choice, so that a seed still gives the same trades on one pool. */
+  const pickMarket = () => (several ? markets[Math.floor(rng() * markets.length)]! : markets[0]!);
+  const holdings = (utxos: readonly UTxO.UTxO[], tokenUnit: string): Holdings => {
     let lovelace = 0n;
     let tokens = 0n;
     for (const u of utxos) {
@@ -287,23 +311,24 @@ async function run() {
     }
     return { lovelace, token: tokens };
   };
-  const price = () => spotPrice(pool!.view);
+  const price = (m: Market) => spotPrice(m.pool.view);
   const fmtPrice = (p: number) => p.toPrecision(6);
 
   if (planOnly) {
-    console.log(`pool      ADA/${tokenArg}, price ${fmtPrice(anchor)} lovelace per unit (anchor)`);
-    console.log(`seed      ${seed}${noAnchor ? " (no anchor)" : ""}\n`);
-    const held = new Map<number, Holdings>();
-    for (const t of traders) held.set(t.account, holdings(await t.client.getWalletUtxos()));
+    for (const m of markets) console.log(`pool      ADA/${m.label}, price ${fmtPrice(m.anchor)} lovelace per unit (anchor)`);
+    console.log(`seed      ${seed}${leaning}\n`);
+    const held = new Map<number, readonly UTxO.UTxO[]>();
+    for (const t of traders) held.set(t.account, await t.client.getWalletUtxos());
     for (let i = 0; i < 20; i++) {
       const t = traders[Math.floor(rng() * traders.length)]!;
-      const trade = drawTrade(rng, held.get(t.account)!, pool.view, anchor, rules);
+      const m = pickMarket();
+      const trade = drawTrade(rng, holdings(held.get(t.account)!, m.tokenUnit), m.pool.view, m.anchor, rules);
       const at = (nextArrivalMs(rng, rate) / 1000).toFixed(1);
       if (!trade) {
         console.log(`  +${at.padStart(5)} s  account ${t.account}: can't afford a trade`);
         continue;
       }
-      const what = trade.aToB ? `buy  with ${trade.amountIn} lovelace` : `sell ${trade.amountIn} ${tokenArg}`;
+      const what = trade.aToB ? `buy  ${several ? `${m.label} ` : ""}with ${trade.amountIn} lovelace` : `sell ${trade.amountIn} ${m.label}`;
       console.log(`  +${at.padStart(5)} s  account ${String(t.account).padEnd(2)} ${what.padEnd(36)} ≈ ${trade.adaValue.toFixed(1)} ADA, slippage ${Number(trade.slippageBps) / 100}%`);
     }
     console.log("\nplan only: nothing was built or submitted.");
@@ -332,12 +357,13 @@ async function run() {
     events.push(e);
     appendFileSync(eventLog, JSON.stringify(e) + "\n");
     const t = new Date(e.at).toISOString().slice(11, 19);
+    const on = several && "token" in e ? ` ${e.token!.padEnd(5)}` : "";
     switch (e.type) {
       case "order":
-        console.log(`${t} order   account ${String(e.account).padEnd(2)} ${e.aToB ? "buy " : "sell"} ≈ ${e.adaValue.toFixed(1).padStart(7)} ADA  ${e.ref}  (in flight ${e.inFlight})`);
+        console.log(`${t} order  ${on} account ${String(e.account).padEnd(2)} ${e.aToB ? "buy " : "sell"} ≈ ${e.adaValue.toFixed(1).padStart(7)} ADA  ${e.ref}  (in flight ${e.inFlight})`);
         break;
       case "batch":
-        console.log(`${t} batch   ${e.orders.length} order(s)${e.skipped ? `, ${e.skipped} left pending` : ""}  ${e.tx}  price ${fmtPrice(e.price)}`);
+        console.log(`${t} batch  ${on} ${e.orders.length} order(s)${e.skipped ? `, ${e.skipped} left pending` : ""}  ${e.tx}  price ${fmtPrice(e.price)}`);
         break;
       case "cancel":
         console.log(`${t} cancel  account ${e.account}: ${e.orders.length} order(s)  ${e.tx}`);
@@ -346,7 +372,7 @@ async function run() {
         console.log(`${t} error   ${e.who}: ${e.message.split("\n")[0]}`);
         break;
       default:
-        console.log(`${t} ${e.type}`);
+        console.log(`${t} ${e.type}${on}`);
     }
   };
   const fail = (who: string, err: unknown) => {
@@ -354,12 +380,14 @@ async function run() {
     if (++failures >= 10 && !stopReason) stopReason = "10 failures in a row";
   };
 
-  emit({ type: "start", at: Date.now(), seed, pool: lpName, price: anchor, growth: String(poolGrowth(pool.view)) });
+  for (const m of markets) {
+    emit({ type: "start", at: Date.now(), token: m.label, seed, pool: m.lpName, price: m.anchor, growth: String(poolGrowth(m.pool.view)) });
+  }
   console.log(
-    `simulating on ADA/${tokenArg}: ${rate} orders/min, ${traders.length} traders (accounts ${traders[0]!.account}–${traders[traders.length - 1]!.account}), ` +
+    `simulating on ${names}: ${rate} orders/min, ${traders.length} traders (accounts ${traders[0]!.account}–${traders[traders.length - 1]!.account}), ` +
       `chain ${chainDepth}, batch every ${batchEveryMs / 1000} s, ` +
       (minutes !== undefined ? `${minutes} min` : orderLimit !== undefined ? `${orderLimit} orders` : "until stopped") +
-      `\nseed ${seed}${noAnchor ? " (no anchor)" : ""}; events in ${eventLog}`,
+      `\nseed ${seed}${leaning}; events in ${eventLog}`,
   );
 
   let placing = true;
@@ -386,9 +414,10 @@ async function run() {
     t.busy = true;
     try {
       if (!t.utxos) t.utxos = await t.client.getWalletUtxos();
-      const trade = drawTrade(rng, holdings(t.utxos), pool!.view, anchor, rules);
+      const m = pickMarket();
+      const trade = drawTrade(rng, holdings(t.utxos, m.tokenUnit), m.pool.view, m.anchor, rules);
       if (!trade) return;
-      const plan = planSwap(pool!.view, trade.aToB, trade.amountIn, {
+      const plan = planSwap(m.pool.view, trade.aToB, trade.amountIn, {
         slippageBps: trade.slippageBps,
         maxBatcherFee: DEFAULT_MAX_BATCHER_FEE,
         outputAda: DEFAULT_OUTPUT_ADA,
@@ -397,7 +426,7 @@ async function run() {
         t.client,
         d,
         {
-          lpAsset: pool!.view.lpAsset,
+          lpAsset: m.pool.view.lpAsset,
           step: {
             type: "SwapExactIn",
             aToB: trade.aToB,
@@ -422,6 +451,7 @@ async function run() {
       emit({
         type: "order",
         at: Date.now(),
+        token: m.label,
         account: t.account,
         ref,
         aToB: trade.aToB,
@@ -475,61 +505,84 @@ async function run() {
   /**
    * Every order under the order script's payment credential, as a mainnet
    * batcher finds them through its indexer. The devnet's indexer answers that
-   * query with nothing, so the traders' own order addresses are read as well
-   * and the two merged.
+   * query with nothing, so the traders' own order addresses are read as well,
+   * and the one without a stake key, where the vault's orders wait.
    */
   async function pendingOrders(): Promise<OrderUtxo[]> {
     const lists = await Promise.all([
       read.getUtxos(ScriptHash.fromHex(d.hashes.orderHash)).catch(() => [] as UTxO.UTxO[]),
+      read.getUtxos(Address.fromBech32(d.addresses.order)),
       ...traders.map((t) => read.getUtxos(t.orderAddress)),
     ]);
     const utxos = [...new Map(lists.flat().map((u) => [`${TransactionHash.toHex(u.transactionId)}#${u.index}`, u])).values()];
     const { from, to } = batchValidity(BigInt(Date.now()), horizonMs);
     const batchTime = batchTimeApproximation(from, to);
     return decodeOrders(d, utxos)
-      .filter((o) => unitOf(o.datum.lpAsset) === lpUnit)
       .filter((o) => ["SwapExactIn", "Deposit", "Withdraw", "ZapOut"].includes(o.datum.step.type))
       .filter((o) => isLive(o.datum, batchTime))
       .sort((x, y) => (refOf(x) < refOf(y) ? -1 : 1));
   }
 
-  async function batchOnce(orders: OrderUtxo[]): Promise<number> {
+  /**
+   * Orders on the pools that this run doesn't trade on, which only the vault and users of the CLIs place while this
+   * runs: Minswap's batcher would fill them too. An order that fails is left for `cancel`.
+   */
+  async function batchElsewhere(orders: OrderUtxo[]) {
+    for (const name of new Set(orders.map((o) => o.datum.lpAsset.tokenName))) {
+      const label = `batcher, pool ${name.slice(0, 8)}…`;
+      try {
+        const other = await findPool(read, d, name);
+        if (!other) continue;
+        const { from, to } = batchValidity(BigInt(Date.now()), horizonMs);
+        const { kept } = selectFillable(other, orders.filter((o) => o.datum.lpAsset.tokenName === name), batchTimeApproximation(from, to), maxPerBatch);
+        if (kept.length === 0) continue;
+        const { built } = await buildBatchTx(batcher, d, { refScripts, globalSetting: gs.utxo, batcherIndex, networkId, horizonMs }, other, kept);
+        const hash = await built.signAndSubmit();
+        await read.awaitTx(hash, 1_000, 180_000);
+        console.log(`${new Date().toISOString().slice(11, 19)} batch   ${kept.length} order(s) on another pool, ${name.slice(0, 8)}…  ${TransactionHash.toHex(hash)}`);
+      } catch (err) {
+        console.log(`${label}: ${(err as Error).message.split("\n")[0]}`);
+      }
+    }
+  }
+
+  async function batchOnce(m: Market, orders: OrderUtxo[]): Promise<void> {
     const { from, to } = batchValidity(BigInt(Date.now()), horizonMs);
-    const { kept, skipped } = selectFillable(pool!, orders, batchTimeApproximation(from, to), maxPerBatch);
-    if (kept.length === 0) return 0;
+    const { kept, skipped } = selectFillable(m.pool, orders, batchTimeApproximation(from, to), maxPerBatch);
+    if (kept.length === 0) return;
     let built;
     try {
       ({ built } = await buildBatchTx(
         batcher,
         d,
         { refScripts, globalSetting: gs.utxo, batcherIndex, networkId, horizonMs },
-        pool!,
+        m.pool,
         kept,
       ));
     } catch (err) {
       if (kept.length > 1) {
         maxPerBatch = Math.max(1, Math.floor(kept.length / 2));
         fail("batcher", new Error(`a batch of ${kept.length} won't build (${(err as Error).message.split("\n")[0]}); now at most ${maxPerBatch}`));
-        return 0;
+        return;
       }
       throw err;
     }
     const fee = (await built.toTransaction()).body.fee;
     const hash = await built.signAndSubmit();
     await read.awaitTx(hash, 1_000, 180_000);
-    pool = (await findPool(read, d, lpName)) ?? pool;
+    m.pool = (await findPool(read, d, m.lpName)) ?? m.pool;
     for (const o of kept) settled.add(refOf(o));
     failures = 0;
     emit({
       type: "batch",
       at: Date.now(),
+      token: m.label,
       tx: TransactionHash.toHex(hash),
       orders: kept.map(refOf),
       skipped: skipped.length,
-      price: price(),
+      price: price(m),
       fee: String(fee),
     });
-    return kept.length;
   }
 
   /** Cancel a trader's pending orders (those it has nothing in flight for). */
@@ -563,8 +616,18 @@ async function run() {
     return out;
   }
 
+  const summaryOf = (m: Market, at: number) => summarise(eventsOf(events, m.label), { at, price: price(m), growth: poolGrowth(m.pool.view) });
+  /** All pools together. A price and the fees earned only mean something for one of them. */
+  const totals = (at: number) => {
+    const { priceStart, priceEnd, growth, ...rest } = summarise(events, { at, price: 0, growth: 0n });
+    return rest;
+  };
+
   const writeStatus = () => {
-    const s = summarise(events, { at: Date.now(), price: price(), growth: poolGrowth(pool!.view) });
+    const at = Date.now();
+    const s = several
+      ? { ...totals(at), pools: Object.fromEntries(markets.map((m) => [m.label, summaryOf(m, at)])) }
+      : { ...summaryOf(markets[0]!, at), errors: totals(at).errors };
     writeFileSync(
       STATUS_FILE,
       JSON.stringify({ pid: process.pid, updatedAt: new Date().toISOString(), placing, maxPerBatch, eventLog, ...s }, null, 2) + "\n",
@@ -583,11 +646,30 @@ async function run() {
       if (!placing && drainUntil === Infinity) drainUntil = Date.now() + 60_000;
       let orders: OrderUtxo[];
       try {
-        orders = await pendingOrders();
-        await batchOnce(orders);
+        const all = await pendingOrders();
+        const ours = new Set(markets.map((m) => m.lpUnit));
+        orders = all.filter((o) => ours.has(unitOf(o.datum.lpAsset)));
+        let failed = false;
+        for (const m of markets) {
+          try {
+            await batchOnce(m, orders.filter((o) => unitOf(o.datum.lpAsset) === m.lpUnit));
+          } catch (err) {
+            fail(several ? `batcher, ADA/${m.label}` : "batcher", err);
+            // Something else may have used the pool: the next batch needs it as it is now
+            m.pool = (await findPool(read, d, m.lpName)) ?? m.pool;
+            failed = true;
+          }
+        }
+        if (failed) {
+          if (stopReason && placing) stopPlacing(stopReason);
+          if (Date.now() <= drainUntil) continue;
+        }
+        await batchElsewhere(all.filter((o) => !ours.has(unitOf(o.datum.lpAsset))));
       } catch (err) {
         fail("batcher", err);
         if (stopReason && placing) stopPlacing(stopReason);
+        // The chain is gone, so there's nothing left to drain
+        if (Date.now() > drainUntil) return;
         continue;
       }
       if (placing) {
@@ -597,7 +679,7 @@ async function run() {
       // Draining: done when none of this run's orders is in flight or fillable, or after a minute.
       const inFlight = traders.some((t) => t.inFlight.size > 0 || t.busy);
       const mine = (await pendingOrders().catch(() => orders)).filter((o) => placed.has(refOf(o)));
-      const fillable = selectFillable(pool!, mine, BigInt(Date.now()), 1).kept.length > 0;
+      const fillable = markets.some((m) => selectFillable(m.pool, mine.filter((o) => unitOf(o.datum.lpAsset) === m.lpUnit), BigInt(Date.now()), 1).kept.length > 0);
       if ((!inFlight && !fillable) || Date.now() > drainUntil) {
         // What is left can't be filled at today's price: its owners cancel it.
         const left = staleByTrader(mine, 0);
@@ -609,18 +691,24 @@ async function run() {
 
   await Promise.all([traderLoop(), batcherLoop()]);
 
-  const end = { at: Date.now(), price: price(), growth: poolGrowth(pool!.view) };
-  emit({ type: "stop", at: end.at, reason: stopReason, price: end.price, growth: String(end.growth) });
+  const endedAt = Date.now();
+  for (const m of markets) {
+    emit({ type: "stop", at: endedAt, token: m.label, reason: stopReason, price: price(m), growth: String(poolGrowth(m.pool.view)) });
+  }
   writeStatus();
-  const s = summarise(events, end);
+  const s = totals(endedAt);
   const pct = (x: number) => `${(x * 100).toFixed(4)}%`;
   console.log("\n=== summary");
   console.log(`ran        ${s.seconds.toFixed(0)} s (${stopReason})`);
   console.log(`orders     ${s.ordersPlaced} placed (${s.buys} buys, ${s.sells} sells, ≈ ${s.volumeAda.toFixed(0)} ADA), ${s.ordersFilled} filled, ${s.ordersCancelled} cancelled`);
   console.log(`batches    ${s.batches}, ${s.ordersPerBatch.toFixed(2)} orders each`);
   if (s.fillSeconds) console.log(`fill time  median ${s.fillSeconds.median.toFixed(1)} s, p90 ${s.fillSeconds.p90.toFixed(1)} s (order submitted → batch confirmed)`);
-  console.log(`price      ${fmtPrice(s.priceStart)} → ${fmtPrice(s.priceEnd)} lovelace per ${tokenArg} unit (${pct(s.priceEnd / s.priceStart - 1)})`);
-  console.log(`LP growth  ${pct(s.growth)} (growth index: fees earned by LPs)`);
+  for (const m of markets) {
+    const p = summaryOf(m, endedAt);
+    if (several) console.log(`ADA/${m.label}: ${p.ordersPlaced} orders ≈ ${p.volumeAda.toFixed(0)} ADA, ${p.ordersFilled} filled, ${p.ordersCancelled} cancelled, in ${p.batches} batches`);
+    console.log(`price      ${fmtPrice(p.priceStart)} → ${fmtPrice(p.priceEnd)} lovelace per ${m.label} unit (${pct(p.priceEnd / p.priceStart - 1)})`);
+    console.log(`LP growth  ${pct(p.growth)} (growth index: fees earned by LPs)`);
+  }
   console.log(`errors     ${s.errors}`);
   console.log(`events     ${eventLog}`);
   if (stopReason === "10 failures in a row") process.exitCode = 1;

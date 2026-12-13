@@ -16,6 +16,8 @@ export type TradeRules = {
   adaFloor: bigint;
   /** How hard the direction leans back to the anchor price: 0 is a pure random walk. */
   anchorStrength: number;
+  /** Push the price one way instead: 9 trades in 10 buy the token (up), or sell it (down). */
+  trend?: "up" | "down";
   /** Slippage choices (basis points) and their weights. */
   slippage: readonly { bps: bigint; weight: number }[];
 };
@@ -78,7 +80,8 @@ export function drawTrade(
   rules: TradeRules = DEFAULT_TRADE_RULES,
 ): Trade | null {
   const adaValue = Math.round(Math.exp(Math.log(rules.minAda) + rng() * (Math.log(rules.maxAda) - Math.log(rules.minAda))));
-  const wantBuy = rng() < buyChance(spotPrice(view), anchor, rules.anchorStrength);
+  const chance = rules.trend ? { up: 0.9, down: 0.1 }[rules.trend] : buyChance(spotPrice(view), anchor, rules.anchorStrength);
+  const wantBuy = rng() < chance;
   const slippageBps = pickSlippage(rng, rules);
   const spendable = held.lovelace - rules.adaFloor - ORDER_OVERHEAD;
   if (spendable <= 0n) return null;
@@ -131,13 +134,14 @@ export function selectFillable(pool: PoolUtxo, orders: readonly OrderUtxo[], tim
 // Events and the summary
 // ---------------------------------------------------------------------------
 
+/** `token` is the label of the pool's token, as a run can trade on several pools. */
 export type SimEvent =
-  | { type: "start"; at: number; seed: string; pool: string; price: number; growth: string }
-  | { type: "order"; at: number; account: number; ref: string; aToB: boolean; amountIn: string; minimumReceive: string; adaValue: number; inFlight: number }
-  | { type: "batch"; at: number; tx: string; orders: string[]; skipped: number; price: number; fee: string }
+  | { type: "start"; at: number; token?: string; seed: string; pool: string; price: number; growth: string }
+  | { type: "order"; at: number; token?: string; account: number; ref: string; aToB: boolean; amountIn: string; minimumReceive: string; adaValue: number; inFlight: number }
+  | { type: "batch"; at: number; token?: string; tx: string; orders: string[]; skipped: number; price: number; fee: string }
   | { type: "cancel"; at: number; account: number; tx: string; orders: string[] }
   | { type: "error"; at: number; who: string; message: string }
-  | { type: "stop"; at: number; reason: string; price: number; growth: string };
+  | { type: "stop"; at: number; token?: string; reason: string; price: number; growth: string };
 
 export type Summary = {
   seconds: number;
@@ -208,6 +212,10 @@ export function summarise(events: readonly SimEvent[], end: { at: number; price:
     errors,
   };
 }
+
+/** The events of one of the run's pools. Cancels are kept, as their orders tell them apart, and errors belong to none. */
+export const eventsOf = (events: readonly SimEvent[], token: string) =>
+  events.filter((e) => e.type === "cancel" || (e.type !== "error" && e.token === token));
 
 /** The pool's growth index (fees.ts), for the start and stop events. */
 export const poolGrowth = (view: PoolView) => growthIndex(view.datum);
