@@ -1,0 +1,18 @@
+{
+  "holderAccount": 3,
+  "holderRole": "liquidity provider: mints and burns the test tokens, creates the devnet pools, and hands tokens to trader wallets",
+  "validator": "tokens.mint",
+  "tokens": [
+    { "index": 0, "label": "TKN0", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 1, "label": "TKN1", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 2, "label": "TKN2", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 3, "label": "TKN3", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 4, "label": "TKN4", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 5, "label": "TKN5", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 6, "label": "TKN6", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 7, "label": "TKN7", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 8, "label": "TKN8", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 9, "label": "TKN9", "decimals": 6, "initialSupply": "1000000000000000" },
+    { "index": 10, "label": "TKN10", "decimals": 6, "initialSupply": "1000000000000000" }
+  ]
+}

@@ -154,6 +154,25 @@ export async function fetchYaciChain(adminUrl: string): Promise<Chain> {
   };
 }
 
+/** Shelley genesis of the public networks: k = 2160, f = 0.05, 1 s slots. */
+const PUBLIC_SAFE_ZONE_MS = BigInt(Math.ceil((3 * 2160) / 0.05)) * 1000n;
+
+/**
+ * How far past the chain's tip the node can turn slots into times: the
+ * stability window, 3k/f slots (the era's safe zone). Ogmios refuses to
+ * evaluate a transaction whose validity bound lies beyond it ("PastHorizon").
+ * 36 hours on mainnet, preprod and preview; on a Yaci devnet it comes from the
+ * live genesis (k = 100, f = 1: 300 s).
+ */
+export async function forecastHorizonMs(env: Pick<GiftCardEnv, "provider">): Promise<bigint> {
+  if (env.provider.kind !== "yaci") return PUBLIC_SAFE_ZONE_MS;
+  const base = (env.provider.adminUrl ?? DEFAULT_YACI_ADMIN_URL).replace(/\/+$/, "");
+  const r = await fetch(`${base}/local-cluster/api/admin/devnet/genesis/shelley`);
+  if (!r.ok) throw new Error(`Fetching devnet genesis failed: HTTP ${r.status}`);
+  const g = (await r.json()) as { securityParam: number; activeSlotsCoeff: number; slotLength: number };
+  return BigInt(Math.ceil((3 * g.securityParam) / g.activeSlotsCoeff)) * BigInt(Math.round(g.slotLength * 1000));
+}
+
 /**
  * Install a global `fetch` shim that normalizes a few Yaci Store responses so
  * they parse against Evolution SDK's stricter Blockfrost schemas. Idempotent,
@@ -165,9 +184,19 @@ export async function fetchYaciChain(adminUrl: string): Promise<Chain> {
  *     back as numbers; the SDK expects strings.
  *   - `/addresses/{addr}/utxos`: the SDK requires `tx_index` and `block` on
  *     every row; Yaci Store emits `output_index` / `block_number` instead.
+ *   - `/utils/txs/evaluate`: redeemer purposes come back as Ogmios v6's
+ *     `withdraw` / `publish`; the SDK's parser knows only v5's `withdrawal` /
+ *     `certificate`, so they are renamed (batches and expired-order cancels
+ *     carry a withdrawal redeemer).
+ *   - `/txs/{hash}/utxos`: the SDK requires `collateral` and `consumed_by_tx`
+ *     on every output; Yaci Store omits both. They are filled as `false` and
+ *     `null`. The SDK reads neither: `getUtxosByOutRef` returns the output
+ *     whether or not it is spent, on Blockfrost as here.
  *
  * Without these patches, `client.getUtxos()` and `.build()` fail with schema
- * parse errors (e.g. "Blockfrost getUtxos failed").
+ * parse errors (e.g. "Blockfrost getUtxos failed"), and so does
+ * `client.getUtxosByOutRef()` ("Blockfrost getUtxosByOutRef failed": `collateral`
+ * is missing), which loads every Minswap reference script.
  */
 export function installYaciStoreFetchShim(): void {
   const originalFetch = globalThis.fetch;
@@ -184,7 +213,25 @@ export function installYaciStoreFetchShim(): void {
     if (!response.ok) return response;
 
     let body: unknown;
-    if (url.includes("/epochs/latest/parameters")) {
+    if (url.includes("/utils/txs/evaluate")) {
+      // First: this URL (…/utils/txs/evaluate/utxos) would also match /txs/{hash}/utxos below.
+      // Yaci's evaluator names redeemer purposes the Ogmios v6 way
+      // ("withdraw:0", "publish:0"); the SDK's Blockfrost parser maps only
+      // the v5 names ("withdrawal", "certificate") and fails on the others
+      // ("unknown redeemer tag"), so every withdrawal redeemer did.
+      body = await response.json();
+      const result = (body as { result?: { EvaluationResult?: Record<string, unknown> } }).result;
+      const ev = result?.EvaluationResult;
+      if (ev && typeof ev === "object") {
+        const v5: Record<string, string> = { withdraw: "withdrawal", publish: "certificate" };
+        result.EvaluationResult = Object.fromEntries(
+          Object.entries(ev).map(([k, v]) => {
+            const [tag, index] = k.split(":");
+            return [tag !== undefined && v5[tag] ? `${v5[tag]}:${index}` : k, v];
+          }),
+        );
+      }
+    } else if (url.includes("/epochs/latest/parameters")) {
       body = await response.json();
       const params = body as Record<string, unknown>;
       for (const k of ["drep_deposit", "gov_action_deposit"] as const) {
@@ -205,6 +252,15 @@ export function installYaciStoreFetchShim(): void {
                   ? String(u.block_number)
                   : "";
           }
+        }
+      }
+    } else if (/\/txs\/[^/]+\/utxos/.test(url)) {
+      body = await response.json();
+      const outputs = (body as { outputs?: unknown }).outputs;
+      if (Array.isArray(outputs)) {
+        for (const o of outputs as Array<Record<string, unknown>>) {
+          if (typeof o.collateral !== "boolean") o.collateral = false;
+          if (o.consumed_by_tx === undefined) o.consumed_by_tx = null;
         }
       }
     } else {

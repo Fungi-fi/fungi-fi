@@ -1,0 +1,536 @@
+{
+  "source": {
+    "network": "mainnet",
+    "fetchedAt": "2026-12-12T14:56:13.380Z",
+    "snapshot": "calibration/mainnet.json"
+  },
+  "tokens": [
+    {
+      "index": 0,
+      "mirrors": {
+        "label": "NIGHT",
+        "policyId": "0691b2fecca1ac4f53cb6dfb00b7013e561d1f34403b957cbb5af1fa",
+        "tokenName": "4e49474854"
+      }
+    },
+    {
+      "index": 1,
+      "mirrors": {
+        "label": "MIN",
+        "policyId": "29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c6",
+        "tokenName": "4d494e"
+      }
+    },
+    {
+      "index": 2,
+      "mirrors": {
+        "label": "USDM",
+        "policyId": "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad",
+        "tokenName": "0014df105553444d"
+      }
+    },
+    {
+      "index": 3,
+      "mirrors": {
+        "label": "USDA",
+        "policyId": "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456",
+        "tokenName": "55534441"
+      }
+    },
+    {
+      "index": 4,
+      "mirrors": {
+        "label": "SNEK",
+        "policyId": "279c909f348e533da5808898f87f9a14bb2c3dfbbacccd631d927a3f",
+        "tokenName": "534e454b"
+      }
+    },
+    {
+      "index": 5,
+      "mirrors": {
+        "label": "STRIKE",
+        "policyId": "f13ac4d66b3ee19a6aa0f2a22298737bd907cc95121662fc971b5275",
+        "tokenName": "535452494b45"
+      }
+    },
+    {
+      "index": 6,
+      "mirrors": {
+        "label": "FLDT",
+        "policyId": "577f0b1342f8f8f4aed3388b80a8535812950c7a892495c0ecdf0f1e",
+        "tokenName": "0014df10464c4454"
+      }
+    },
+    {
+      "index": 7,
+      "mirrors": {
+        "label": "ASCEND",
+        "policyId": "eb7a93ebc321647673490810f618b548d7c24aa64d30ae342dba7076",
+        "tokenName": "0014df10415343454e44"
+      }
+    },
+    {
+      "index": 8,
+      "mirrors": {
+        "label": "Infinity Rising",
+        "policyId": "31bdb2d8ed6e2623e121b6db134a1491f4252b9ea87d928eb5290026",
+        "tokenName": "496e66696e69747920526973696e67"
+      }
+    },
+    {
+      "index": 9,
+      "mirrors": {
+        "label": "HOSKY",
+        "policyId": "a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235",
+        "tokenName": "484f534b59"
+      }
+    },
+    {
+      "index": 10,
+      "mirrors": {
+        "label": "USDCx",
+        "policyId": "1f3aec8bfe7ea4fe14c5f121e2a92e301afe414147860d557cac7e34",
+        "tokenName": "5553444378"
+      }
+    }
+  ],
+  "pools": [
+    {
+      "name": "ADA/TKN0",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "5280610841393",
+          "fee": 30
+        },
+        {
+          "asset": 0,
+          "amount": "17049933855230",
+          "fee": 30
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/NIGHT",
+        "utxo": "e1352fb25aac48702d7bf0c059b54b5c684739dedf397e27823e2d08b96d507a#0",
+        "lpName": "e74c52975908a612d5ce68327040d449aae99f8b463bb6de046a1b23c5713169",
+        "reserves": [
+          "5280610841393",
+          "17049933855230"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN1",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "3193983916094",
+          "fee": 30
+        },
+        {
+          "asset": 1,
+          "amount": "168140191790049",
+          "fee": 100
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 3333,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/MIN",
+        "utxo": "870afe588696a35c02f4886fecb1dd9478e1275b129bc8ee17fc39eca0e27197#1",
+        "lpName": "82e2b1fd27a7712a1a9cf750dfbea1a5778611b20e06dd6a611df7a643f8cb75",
+        "reserves": [
+          "3193983916094",
+          "168140191790049"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN2",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "2421744924027",
+          "fee": 75
+        },
+        {
+          "asset": 2,
+          "amount": "309174977057",
+          "fee": 75
+        }
+      ],
+      "createFee": 75,
+      "feeSharing": 3666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/USDM",
+        "utxo": "444667e08ca204cde3af296d16008040fe27561a9db96701b5f78af35bee8a12#1",
+        "lpName": "7dd6988c5a86693c76aeec1ea94afa41770be0de21a775ca7a2a1eabdb6a0171",
+        "reserves": [
+          "2421744924027",
+          "309174977057"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN3",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "2213945215797",
+          "fee": 30
+        },
+        {
+          "asset": 3,
+          "amount": "278531161263",
+          "fee": 30
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/USDA",
+        "utxo": "c60ef2c68288b3f2997aa7a6c39948af404320934696da7dc78d4d50cc90c62d#1",
+        "lpName": "ee5cfbc5b0dc10c873a0bcc69e49b9af21b899f59337a894874c6b596c2da136",
+        "reserves": [
+          "2213945215797",
+          "278531161263"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN4",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "1946922135100",
+          "fee": 100
+        },
+        {
+          "asset": 4,
+          "amount": "733896829",
+          "fee": 100
+        }
+      ],
+      "createFee": 100,
+      "feeSharing": 3666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/SNEK",
+        "utxo": "d3847551585e9d58b84dd805ff0e94a3299f1f91bc4f962ea2849fd10de4cfc0#1",
+        "lpName": "2ffadbb87144e875749122e0bbb9f535eeaa7f5660c6c4a91bcc4121e477f08d",
+        "reserves": [
+          "1946922135100",
+          "733896829"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN5",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "1390020621300",
+          "fee": 100
+        },
+        {
+          "asset": 5,
+          "amount": "403738415481",
+          "fee": 100
+        }
+      ],
+      "createFee": 100,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/STRIKE",
+        "utxo": "2a449d41329946ab44ab83dd05bd689647ea6c8f11780bf3d935115213e54eb3#1",
+        "lpName": "73e1518e92f367fd5820ac2da1d40ab24fbca1d6cb2c28121ad92f57aff8abce",
+        "reserves": [
+          "1390020621300",
+          "403738415481"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN6",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "1370897809955",
+          "fee": 80
+        },
+        {
+          "asset": 6,
+          "amount": "7973032973773",
+          "fee": 80
+        }
+      ],
+      "createFee": 80,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/FLDT",
+        "utxo": "fed4eb401abd8b5b174c3673f3b92d02b3eac3063114d31b52e7cefcdf4ea71c#1",
+        "lpName": "bc53f5c2a8cf3ef64081d2ec8c74333d567fc7ef271c1b97d21fdd53a2c5c889",
+        "reserves": [
+          "1370897809955",
+          "7973032973773"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN7",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "1242262788980",
+          "fee": 100
+        },
+        {
+          "asset": 7,
+          "amount": "1108603906029",
+          "fee": 100
+        }
+      ],
+      "createFee": 100,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/ASCEND",
+        "utxo": "9a902906762d9a6535f62b9012647a67e0efcc781e3d11297ce117a6f919465a#1",
+        "lpName": "e66195788208dcd363edb600eaf2331019e3599baba645d81d61ef060c82d861",
+        "reserves": [
+          "1242262788980",
+          "1108603906029"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN8",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "601570670284",
+          "fee": 30
+        },
+        {
+          "asset": 8,
+          "amount": "93520157801707",
+          "fee": 30
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/Infinity Rising",
+        "utxo": "8a45c95b5176ef0f46983c72f4aa28dae553bfb6e5b6c9f9886caa0dc1fa4bcd#1",
+        "lpName": "12f550ab6b69859eeb660a8e13e7a0e71773861120346d69fc375a93cfb34b09",
+        "reserves": [
+          "601570670284",
+          "93520157801707"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN9",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "505123512908",
+          "fee": 50
+        },
+        {
+          "asset": 9,
+          "amount": "18752977521068",
+          "fee": 50
+        }
+      ],
+      "createFee": 50,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/HOSKY",
+        "utxo": "c9de3965c373fdc37bed57a151f9f039393a04c201c520d979b3050e84892360#1",
+        "lpName": "a449f98fa06fff1d6c17b95c65ca609660049dc683cc3e94d3846b05419fc20d",
+        "reserves": [
+          "505123512908",
+          "18752977521068"
+        ]
+      }
+    },
+    {
+      "name": "ADA/TKN10",
+      "sides": [
+        {
+          "asset": "ada",
+          "amount": "451655876295",
+          "fee": 185
+        },
+        {
+          "asset": 10,
+          "amount": "56703669347",
+          "fee": 125
+        }
+      ],
+      "createFee": 185,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "ADA/USDCx",
+        "utxo": "624528016b4bd7fe0c70fe2507b3ba4606b973d51a140a72baa7e5f9c8528c74#0",
+        "lpName": "4c414a51eac26e5f913a91265c2882e013e1d74dab9a5fe2f875f7df7c9bb4c1",
+        "reserves": [
+          "451655876295",
+          "56703669347"
+        ]
+      }
+    },
+    {
+      "name": "TKN0/TKN4",
+      "sides": [
+        {
+          "asset": 0,
+          "amount": "4904497223245",
+          "fee": 100
+        },
+        {
+          "asset": 4,
+          "amount": "572588189",
+          "fee": 100
+        }
+      ],
+      "createFee": 100,
+      "feeSharing": 3666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "NIGHT/SNEK",
+        "utxo": "e020d382e761770bc5af40ec7d805db01b57888a8a82c71effde8d765dcd131d#2",
+        "lpName": "3b3318a251bb71f8345c5affcd29645af2f56859eea740bec2a27c91027cb01d",
+        "reserves": [
+          "4904497223245",
+          "575982417"
+        ],
+        "note": "second side set from the two ADA pools' prices: 572588189; mainnet's own reserve is 0.59% off that"
+      }
+    },
+    {
+      "name": "TKN0/TKN10",
+      "sides": [
+        {
+          "asset": 0,
+          "amount": "2674550600330",
+          "fee": 30
+        },
+        {
+          "asset": 10,
+          "amount": "103995795587",
+          "fee": 30
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "NIGHT/USDCx",
+        "utxo": "eab097357313239686b64061cbbf5a3f80a59c40b0f43e5212da3826f88c55a2#1",
+        "lpName": "70cabd53edd98d4ffc20d46d9f246ed14b61b3fa7c681c268e86c2a196b0947d",
+        "reserves": [
+          "2674550600330",
+          "104097897844"
+        ],
+        "note": "second side set from the two ADA pools' prices: 103995795587; mainnet's own reserve is 0.09% off that"
+      }
+    },
+    {
+      "name": "TKN1/TKN2",
+      "sides": [
+        {
+          "asset": 1,
+          "amount": "35289973238675",
+          "fee": 30
+        },
+        {
+          "asset": 2,
+          "amount": "85583186906",
+          "fee": 30
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "MIN/USDM",
+        "utxo": "e2446312adbe8e24f978d7bc9ab6f88e6edfcb54719c444f064e7cf4479af55c#2",
+        "lpName": "b950921763ce10c2600579460a4a40ba0c286bfab6497acd09ae0cd8b2ef687d",
+        "reserves": [
+          "35289973238675",
+          "84805780524"
+        ],
+        "note": "second side set from the two ADA pools' prices: 85583186906; mainnet's own reserve is -0.90% off that"
+      }
+    },
+    {
+      "name": "TKN10/TKN5",
+      "sides": [
+        {
+          "asset": 10,
+          "amount": "42399321719",
+          "fee": 100
+        },
+        {
+          "asset": 5,
+          "amount": "98092147327",
+          "fee": 100
+        }
+      ],
+      "createFee": 100,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "USDCx/STRIKE",
+        "utxo": "10bc6ab056c97a1b91a69adc6031502e867549eb6dd5f5bdd7f7866d005ac5aa#1",
+        "lpName": "61c1a117e575fb2653a357b41e475488d397040fbd2b260d25546256dd705082",
+        "reserves": [
+          "42399321719",
+          "97352896330"
+        ],
+        "note": "second side set from the two ADA pools' prices: 98092147327; mainnet's own reserve is -0.75% off that"
+      }
+    },
+    {
+      "name": "TKN0/TKN1",
+      "sides": [
+        {
+          "asset": 0,
+          "amount": "965041101156",
+          "fee": 30
+        },
+        {
+          "asset": 1,
+          "amount": "15734251527010",
+          "fee": 30
+        }
+      ],
+      "createFee": 30,
+      "feeSharing": 1666,
+      "allowDynamicFee": false,
+      "mirrors": {
+        "label": "NIGHT/MIN",
+        "utxo": "e2446312adbe8e24f978d7bc9ab6f88e6edfcb54719c444f064e7cf4479af55c#1",
+        "lpName": "9c5c5cbc113be07ff0bf1fe31ffb204f9589bb89c87819076dc8269406afb10f",
+        "reserves": [
+          "965041101156",
+          "15803443711143"
+        ],
+        "note": "second side set from the two ADA pools' prices: 15734251527010; mainnet's own reserve is 0.43% off that"
+      }
+    }
+  ]
+}

@@ -110,6 +110,66 @@
       ],
       "compiledCode": "58e20101002229800aba2aba1aab9faab9eaab9dab9a9bae0039bae0024888888896600264646644b30013370e900118041baa0018994c004c0300066018601a0033232330010013756601c601e601e601e601e60186ea8c03801c8966002003003899192cc004cdc8805800c56600266e3c02c00626eacc03c00a00a806a26600800860240068068dd718068009807800a01c14bd6f7b6302444b300130100018992cc004cdc3a40026eb4c038006266e3cdd71806800805c5282018300f0018b201c18049baa0018b200e30090013009300a001300900130053754013149a26cac8019",
       "hash": "8852c93eced77bf2f47bf8dcfae478e32556b98df0533235f8cf7655"
+    },
+    {
+      "title": "tokens.tokens.mint",
+      "redeemer": {
+        "title": "_r",
+        "schema": {
+          "$ref": "#/definitions/Data"
+        }
+      },
+      "parameters": [
+        {
+          "title": "int",
+          "schema": {
+            "$ref": "#/definitions/Int"
+          }
+        }
+      ],
+      "compiledCode": "5859010100229800aba2aba1aab9eaab9dab9a9bad00248888896600264653001300700198039804000cc01c0092225980099b8748000c020dd500144c9289bae300a3009375400516401c30070013004375400f149a26cac80101",
+      "hash": "ed769ac5ed522dec565684db54c02aca10b17b6c09527a950ceeb91c"
+    },
+    {
+      "title": "tokens.tokens.else",
+      "redeemer": {
+        "schema": {}
+      },
+      "parameters": [
+        {
+          "title": "int",
+          "schema": {
+            "$ref": "#/definitions/Int"
+          }
+        }
+      ],
+      "compiledCode": "5859010100229800aba2aba1aab9eaab9dab9a9bad00248888896600264653001300700198039804000cc01c0092225980099b8748000c020dd500144c9289bae300a3009375400516401c30070013004375400f149a26cac80101",
+      "hash": "ed769ac5ed522dec565684db54c02aca10b17b6c09527a950ceeb91c"
+    },
+    {
+      "title": "txvalidator.txValidator.spend",
+      "datum": {
+        "title": "_d",
+        "schema": {
+          "$ref": "#/definitions/Data"
+        }
+      },
+      "redeemer": {
+        "title": "_r",
+        "schema": {
+          "$ref": "#/definitions/Data"
+        }
+      },
+      "compiledCode": "585c01010029800aba2aba1aab9eaab9dab9a4888896600264653001300600198031803800cc0180092225980099b8748008c01cdd500144c8cc892898050009805180580098041baa0028b200c180300098019baa0068a4d13656400401",
+      "hash": "d27ccc13fab5b782984a3d1f99353197ca1a81be069941ffc003ee75"
+    },
+    {
+      "title": "txvalidator.txValidator.else",
+      "redeemer": {
+        "schema": {}
+      },
+      "compiledCode": "585c01010029800aba2aba1aab9eaab9dab9a4888896600264653001300600198031803800cc0180092225980099b8748008c01cdd500144c8cc892898050009805180580098041baa0028b200c180300098019baa0068a4d13656400401",
+      "hash": "d27ccc13fab5b782984a3d1f99353197ca1a81be069941ffc003ee75"
     }
   ],
   "definitions": {

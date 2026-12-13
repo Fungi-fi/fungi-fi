@@ -36,7 +36,125 @@ clean:
     @rm -rf node_modules dist
 
 # Minswap DEX V2 on the local devnet (spec/minswap-deployment.md). Steps, in
-# order: wallets, params, init, refs, stake, check; or `all` after wallets.
+# order: wallets, params, init, refs, stake, tokens, pools, check; or `all` after
+# wallets. `tokens` mints the test tokens (spec/devnet-tokens.md) to the liquidity
+# wallet (account 3); `pools` creates the pools in minswap/devnet-pools.json from
+# it and gives each its mainnet fees (spec/devnet-pools.md).
 # Needs vendor/minswap-dex-v2 at the project root and MNEMONIC in .env.local.
 minswap step: _install
     npx tsx minswap/deploy.ts {{step}}
+
+# Create Minswap DEX V2 pools from a wallet (spec/minswap-create-pool.md):
+#   just minswap-pool create ada 1000000000 <policyId>.<nameHex> 5000000 [--fee 30] [--script] [--dry-run]
+#   just minswap-pool pools
+#   just minswap-pool mint-token TEST 1000000000        (devnet only)
+# Devnet when the devnet is up; otherwise CARDANO_NETWORK=preprod|mainnet, which
+# dry-runs unless --submit is given.
+minswap-pool *args: _install
+    npx tsx minswap/create-pool.ts {{args}}
+
+# The devnet's test tokens (spec/devnet-tokens.md), held by the liquidity
+# wallet (MNEMONIC account 3). Token list: minswap/devnet-tokens.json; what this
+# chain has minted and burned: minswap/deployed/devnet/tokens.json. Devnet only;
+# mint and burn are dry runs unless --submit is given.
+#   just minswap-tokens list
+#   just minswap-tokens mint [--submit]                        (initial supplies not yet minted)
+#   just minswap-tokens mint <index>… --amount N [--submit]
+#   just minswap-tokens burn <index> <amount|all> [--submit]
+minswap-tokens *args: _install
+    npx tsx minswap/tokens.ts {{args}}
+
+# The devnet's starting pools (spec/devnet-pools.md): copies of the largest
+# mainnet pools, from the calibration snapshot. Offline; `just minswap pools`
+# creates them.
+#   just minswap-pools-config [show]
+#   just minswap-pools-config generate [--force]   (writes minswap/devnet-pools.json)
+minswap-pools-config *args: _install
+    npx tsx minswap/pools-config.ts {{args}}
+
+# The devnet's trader wallets (spec/devnet-traders.md): account 4 is kept for the
+# fungi-fi protocol; accounts 5-19 get a random share of the test tokens from
+# the liquidity wallet, in one transaction, from a fresh seed per devnet (recorded
+# in minswap/deployed/devnet/traders.json). Run after `just minswap pools`.
+#   just minswap-traders distribute [--seed S] [--submit]   (devnet; dry run without --submit)
+#   just minswap-traders plan [--seed S]                    (offline preview)
+#   just minswap-traders show                               (this chain's record)
+#   just minswap-traders balances                           (devnet)
+minswap-traders *args: _install
+    npx tsx minswap/traders.ts {{args}}
+
+# Add and remove Minswap DEX V2 liquidity (spec/minswap-liquidity.md). Deposits,
+# withdrawals, zap-outs and swaps are orders that a batcher fills:
+#   just minswap-liquidity pool ada <policyId>.<nameHex>
+#   just minswap-liquidity position ada <policyId>.<nameHex> [--save FILE] [--since FILE]   (LP value, fee yield)
+#   just minswap-liquidity deposit ada 100000000 <policyId>.<nameHex> 500000 [--slippage 1]
+#   just minswap-liquidity withdraw ada <policyId>.<nameHex> <lpAmount|all>
+#   just minswap-liquidity zap-out ada <policyId>.<nameHex> <lpAmount|all> ada
+#   just minswap-liquidity orders | cancel <txHash#index>…
+#   just minswap-liquidity cancel-expired [<txHash#index>…]   (anyone, once an order has expired)
+#   just minswap-liquidity batch ada <policyId>.<nameHex> [<txHash#index>…] [--vol-fee N]   (batcher: devnet account 1)
+# Any order takes --expires-in MINUTES [--max-tip LOVELACE] (spec/minswap-order-expiry.md).
+# --script makes fungi-fi's txValidator the owner instead of the wallet
+# [--receiver-datum none|hash|inline] (spec/minswap-script-owner.md); --dry-run never submits.
+# Devnet when the devnet is up; otherwise CARDANO_NETWORK=preprod|mainnet, which
+# dry-runs unless --submit is given.
+minswap-liquidity *args: _install
+    npx tsx minswap/liquidity-orders.ts {{args}}
+
+# One user's orders end to end on the devnet: swap, deposit, withdraw, zap-out and
+# swap back, each placed with minswap-liquidity, filled by the batcher (account 1)
+# and checked. Submits on the devnet; --plan only prints the commands.
+#   just minswap-user-flow [--account 5] [--token TKN0] [--steps swap,deposit,withdraw,zap-out,swap-back] [--plan]
+#   just minswap-user-flow --script [--receiver-datum none|hash|inline]    (fungi-fi's script as the user)
+minswap-user-flow *args: _install
+    npx tsx minswap/user-flow.ts {{args}}
+
+# Simulated trading on one devnet pool (spec/devnet-simulation.md): random traders
+# (accounts 5-19) swap, chaining up to --chain orders each, and the batcher
+# (account 1) fills them. Submits on the devnet; run --plan only prints draws.
+#   just minswap-simulate run [--token TKN0] [--minutes 5 | --orders N | --forever] [--rate 20] [--chain 3]
+#                             [--batch-every 2] [--max-per-batch 10] [--cancel-after 5] [--seed S] [--no-anchor] [--plan]
+#   just minswap-simulate start [the run options]      (background service, --forever by default)
+#   just minswap-simulate stop | status | logs [-f]
+minswap-simulate *args: _install
+    npx tsx minswap/simulate.ts {{args}}
+
+# fungi-fi's txValidator (blueprint/plutus.json) as a wallet that trades on Minswap
+# (spec/minswap-script-owner.md). Build the on-chain component first. The fungi-fi
+# protocol wallet (account 4) always funds it (outputs with no datum) and pays its fees.
+#   just minswap-script-wallet show
+#   just minswap-script-wallet fund ada 200000000
+#   just minswap-script-wallet sweep
+# Then e.g. just minswap-liquidity swap ada 10000000 <policyId>.<nameHex> --script [--receiver-datum none|hash|inline]
+minswap-script-wallet *args: _install
+    npx tsx minswap/script-wallet.ts {{args}}
+
+# Swap on a Minswap DEX V2 pool (spec/minswap-swap.md): a SwapExactIn order that a
+# batcher fills, the same order/batch path as liquidity. Fill it with
+# `just minswap-liquidity batch …`; list or cancel it with `minswap-liquidity orders | cancel`.
+#   just minswap-swap ada 10000000 <policyId>.<nameHex> [--slippage 1] [--killable]
+minswap-swap *args: _install
+    npx tsx minswap/liquidity-orders.ts swap {{args}}
+
+# Zap out of a Minswap DEX V2 pool (spec/minswap-zap-out.md): hand LP back and
+# receive only one of the pool's assets. Same order/batch path as liquidity.
+#   just minswap-zap-out ada <policyId>.<nameHex> <lpAmount|all> ada [--slippage 1] [--killable]
+minswap-zap-out *args: _install
+    npx tsx minswap/liquidity-orders.ts zap-out {{args}}
+
+# A Minswap DEX V2 pool's fee admin (spec/minswap-lp-fees.md), signed by the
+# GlobalSetting roles: devnet account 0; Minswap's keys on preprod and mainnet.
+#   just minswap-pool-admin update-fee ada <policyId>.<nameHex> --like-mainnet typical
+#   just minswap-pool-admin update-fee ada <policyId>.<nameHex> [--fee-a N] [--fee-b N] [--fee-sharing N|none]
+#   just minswap-pool-admin dynamic-fee ada <policyId>.<nameHex> on|off
+#   just minswap-pool-admin withdraw-fee-sharing ada <policyId>.<nameHex>
+minswap-pool-admin *args: _install
+    npx tsx minswap/pool-admin.ts {{args}}
+
+# Read what Minswap's operators do on mainnet or preprod (GlobalSetting roles,
+# pool fee settings, batcher fees, vol fees, validity ranges) from Koios's
+# public API; read-only. --save writes minswap/calibration/<network>.json,
+# which `minswap-pool-admin update-fee --like-mainnet` copies from.
+#   just minswap-calibrate mainnet [<lpName>…] [--top N] [--top-pairs N] [--batches N] [--save]
+minswap-calibrate *args: _install
+    npx tsx minswap/calibrate.ts {{args}}

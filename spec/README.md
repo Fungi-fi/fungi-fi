@@ -25,3 +25,33 @@ against: if the code and the spec disagree, one of them is wrong.
   generated project. Replace it with your own protocol's spec.
 - [`minswap-deployment.md`](minswap-deployment.md): deploying Minswap's DEX V2
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
+- [`devnet-tokens.md`](devnet-tokens.md): the test tokens fungi-fi mints
+  on the devnet to pair in pools, the wallet that holds them, and where they
+  are recorded.
+- [`devnet-pools.md`](devnet-pools.md): the pools the devnet starts with,
+  copies of the largest mainnet pools (prices, depth and fees), and the
+  deployment step that creates them.
+- [`devnet-traders.md`](devnet-traders.md): the fungi-fi protocol wallet and
+  the trader wallets, and the transaction that hands the traders a random
+  share of the test tokens, drawn afresh for each devnet.
+- [`devnet-simulation.md`](devnet-simulation.md): simulated trading on one
+  devnet pool: random traders swap, chaining orders, and the devnet batcher
+  fills them; a bounded run and a background service.
+- [`minswap-create-pool.md`](minswap-create-pool.md): creating a Minswap DEX V2
+  liquidity pool from any wallet, on the devnet, preprod or mainnet.
+- [`minswap-liquidity.md`](minswap-liquidity.md): adding and removing liquidity
+  (deposit and withdraw orders, cancelling them, and the batch that fills them).
+- [`minswap-swap.md`](minswap-swap.md): swapping on a Minswap DEX V2 pool
+  (`SwapExactIn` orders, filled by the same batch).
+- [`minswap-zap-out.md`](minswap-zap-out.md): removing liquidity as a single
+  asset (`ZapOut` orders, filled by the same batch).
+- [`minswap-order-expiry.md`](minswap-order-expiry.md): the optional order
+  expiry, and returning expired orders (`CancelExpiredOrderByAnyone`).
+- [`minswap-script-owner.md`](minswap-script-owner.md): the same Minswap
+  transactions with a script (fungi-fi's always-succeeding `txValidator`, a
+  stand-in for the vault) owning the funds: receiver datums, the datum store,
+  and what a batcher and canceller must attach.
+- [`minswap-lp-fees.md`](minswap-lp-fees.md): how liquidity providers earn
+  (trading fee, protocol fee sharing, dynamic fee), how fungi-fi measures the
+  yield, the fee-admin transactions, and what mainnet's operators do
+  (calibration).
