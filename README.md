@@ -19,7 +19,90 @@ fungi-fi/
 └── README.md
 ```
 
-## Quick Start
+## Run everything on a local devnet
+
+One command starts a private Cardano chain on your machine with all of fungi-fi running on it: Minswap V2 with 16 pools, the vault, Porcini (which decides what the vault does), a keeper that carries that out, and simulated traders. No real funds and no API keys are needed.
+
+### 1. Install the tools
+
+On macOS or Linux:
+
+| Tool | Version | Install |
+|---|---|---|
+| [Node.js](https://nodejs.org) | 22.13 or newer | |
+| [just](https://just.systems) | any recent one | |
+| [Aiken](https://aiken-lang.org/installation-instructions) | v1.1.24 | `aikup install v1.1.24` |
+| [Yaci DevKit](https://devkit.yaci.xyz) | the npm version | `npm install -g @bloxbean/yaci-devkit` |
+
+### 2. Get the code (once)
+
+```bash
+git clone https://github.com/Fungi-fi/fungi-fi
+cd fungi-fi
+
+# Minswap's contracts aren't part of the clone
+git clone https://github.com/minswap/minswap-dex-v2 vendor/minswap-dex-v2
+git -C vendor/minswap-dex-v2 checkout c3293ad
+```
+
+### 3. Set the test wallets (once)
+
+All devnet wallets come from one recovery phrase. Create `off-chain/.env.local` with this line:
+
+```bash
+MNEMONIC="test test test test test test test test test test test test test test test test test test test test test test test sauce"
+```
+
+That's 23 × `test`, then `sauce`: Yaci DevKit's default phrase, whose accounts have ADA on every new devnet. **Everyone knows it, so never use it on a public network.**
+
+### 4. Start it
+
+From the project root, in one terminal:
+
+```bash
+just -f devnet/Justfile full
+```
+
+**Don't start a devnet yourself first.** This command always starts a new one, and asks before it replaces one that is running. Ports 3000, 8080 and 10000 must be free.
+
+The setup takes about 4 minutes, and longer the first time, when things are downloaded. It's ready when it says `everything runs`. A first user's deposit of 10,000 ADA then gets filled, and the vault invests once Porcini has seen the pools for a few minutes.
+
+### 5. Watch it
+
+The terminal goes on with what Porcini decides (`[porcini]`) and what the keeper does (`[keeper]`). For the rest, use a second terminal:
+
+| What | Command or address |
+|---|---|
+| The trades, live | `just -f off-chain/Justfile minswap-simulate logs -f` |
+| The trades, in total | `just -f off-chain/Justfile minswap-simulate status` |
+| The vault | `just -f off-chain/Justfile vault status` |
+| Porcini's decision | <http://127.0.0.1:3000/vault/decision> |
+| All logs, with the chain's in `chain.log` | `devnet/logs/full/` |
+
+### 6. Use the web app (optional)
+
+`full` doesn't start it. Once everything runs, in another terminal:
+
+```bash
+just -f frontend/Justfile dev
+```
+
+Open <http://localhost:3001> (not `127.0.0.1`: the devnet's own node uses port 3001 as well), and choose **Devnet wallet** in the wallet menu. You're then the user who made the first deposit. Place a deposit or a withdrawal, and the keeper fills it without anyone answering. If it says that the port is in use, run `cd frontend && npx next dev -p 3002` and open port 3002.
+
+### 7. Stop it
+
+Press Ctrl-C **once** in the terminal of `full`, and wait for `everything stopped`. The chain is gone after that, and the next run starts a new one. The web app has its own Ctrl-C.
+
+### Good to know
+
+- **While it runs, don't use `just test`, `just test-integration` or any `yaci-devkit` command**, not even `yaci-devkit --version`: each one kills the devnet.
+- **The keeper agrees to everything and has no spending limit.** That's for the devnet only.
+- **If a step fails**, it says which one, and stops everything that it started. Fix it and run the same command again.
+- **Options** for the pools, the trading rate and the first deposit are in [`devnet/README.md`](devnet/README.md#everything-at-once). For example: `just -f devnet/Justfile full --rate 20 --deposit 5000`.
+
+## Build and test
+
+`just test` stops a devnet that is running.
 
 ```bash
 just build    # Build all components (on-chain first, so the blueprint exists)
@@ -59,11 +142,7 @@ The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test
 just test-integration
 ```
 
-For a devnet with everything on it — Minswap and its pools, the vault, Porcini, an automatic keeper and simulated traders — there is one command, which starts a new chain ([`devnet/README.md`](devnet/README.md#everything-at-once)):
-
-```bash
-just -f devnet/Justfile full
-```
+For a devnet with everything on it, see [Run everything on a local devnet](#run-everything-on-a-local-devnet).
 
 ## Porcini: Minswap pool indexer
 

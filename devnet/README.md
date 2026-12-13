@@ -34,9 +34,12 @@ work where you want a devnet to stay up.
 just -f devnet/Justfile full     # from the project root
 ```
 
+What to install first, and how to watch it and use the web app with it, is in the project's
+[`README.md`](../README.md#run-everything-on-a-local-devnet).
+
 One command, in one terminal (`scripts/full.mjs`):
 
-1. builds the contracts;
+1. builds the contracts, and the off-chain code that uses them;
 2. starts a new chain, and waits until it makes blocks and the faucet works;
 3. funds the wallets, deploys Minswap, mints the test tokens, creates the 16 pools and
    hands tokens to the 15 traders;

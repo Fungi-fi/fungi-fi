@@ -16,7 +16,9 @@ and paid at the NAV of that `settle`, so the figures the page shows before then 
 
 ## Run it on the devnet
 
-Each of these runs in its own terminal, from fungi-fi's root:
+The short way is `just -f devnet/Justfile full`, which does steps 1 to 5 in one terminal with a keeper that
+doesn't ask, and then step 6 in another: see the project's
+[`README.md`](../README.md#run-everything-on-a-local-devnet). To do it by hand, each of these runs in its own terminal, from fungi-fi's root:
 
 ```bash
 just -f devnet/Justfile dev                 # 1. the local chain; writes INDEXER_URL into .env

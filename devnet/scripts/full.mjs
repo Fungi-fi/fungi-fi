@@ -334,6 +334,8 @@ async function main() {
   mkdirSync(LOGS, { recursive: true });
 
   await step("build the contracts", just("on-chain", "build"));
+  // It copies the blueprint into a generated module, which every off-chain command imports
+  await step("build the off-chain code", just("off-chain", "build"));
   if (existsSync(SERVICE)) await step("stop the traders of the last chain", just("off-chain", "minswap-simulate", "stop"));
   if (used.length > 0) {
     await step("stop the devnet that runs", just("devnet", "clean"));
