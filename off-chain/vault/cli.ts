@@ -4,7 +4,7 @@
 //
 // Setup, once for each chain (it goes on where it stopped, and after a new build of the
 // contracts it upgrades the vault, if only the scripts that run it have changed):
-//   setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes 15] [--new]
+//   setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes N] [--new]
 //
 // Everything at once, with a check after each step:
 //   flow [--pool TKN0] [--deposit 500] [--ada 200] [--account 5]
@@ -183,6 +183,11 @@ if (!onDevnet && (command === "flow" || command === "scenario")) usage(`${comman
 if (!onDevnet && opts.yes) usage("--yes is for the devnet only: the keeper has no limit of its own on how much it trades");
 /** The keeper asks about each transaction, so it needs no --submit. */
 const dryRun = dryRunFlag || (!onDevnet && !submitFlag && command !== "keeper");
+/**
+ * A year, so that on preprod the manager never has to show that they're there. The devnet's
+ * 15 minutes are for testing what happens without them.
+ */
+const PUBLIC_ESCAPE_TIMEOUT = 365n * 86_400_000n;
 const STATE_DIR = onDevnet ? DEVNET_DIR : deployedDir(network);
 const STATE = `${STATE_DIR}vault.json`;
 const project = loadProjectBlueprint();
@@ -327,7 +332,8 @@ async function setup() {
       .sort((a, b) => (Assets.lovelaceOf(a.assets) < Assets.lovelaceOf(b.assets) ? 1 : -1))[0]!;
     c = await config(refOf(seed));
     const defaults = defaultParams({ scripts: c.scripts, d, treasury: await manager.address(), pools: tokens });
-    const params: ParamsDatum = { ...defaults, escapeTimeout: opts.escape === undefined ? defaults.escapeTimeout : scaled(opts.escape, 60_000n, "--escape-minutes") };
+    const escapeTimeout = opts.escape !== undefined ? scaled(opts.escape, 60_000n, "--escape-minutes") : onDevnet ? defaults.escapeTimeout : PUBLIC_ESCAPE_TIMEOUT;
+    const params: ParamsDatum = { ...defaults, escapeTimeout };
     // Saved first: without the seed, a vault that was created couldn't be found again.
     if (!dryRun) saveState({ seed: refOf(seed), vault: c.scripts.hashes.vault, pools: labels, txs: [] });
     await createVault(c, seed, { params, seedAda, prices });
@@ -544,16 +550,20 @@ async function agree(step: Step, receipt: Receipt): Promise<Answer> {
 
 const PORCINI = `${(opts.porcini ?? (process.env.PORCINI_URL?.trim() || "http://127.0.0.1:3000")).replace(/\/+$/, "")}/vault/decision`;
 
-/** What Porcini decides now, as it came. */
+const START_PORCINI = `just -f porcini/Justfile ${onDevnet ? "dev" : network}`;
+
+/** What Porcini decides now, as it came. It has to be on the same network. */
 async function askPorcini(): Promise<unknown> {
   let r: Response;
   try {
     r = await fetch(PORCINI, { signal: AbortSignal.timeout(30_000) });
   } catch (e) {
-    throw new Error(`Porcini doesn't answer at ${PORCINI}: start it with \`just -f porcini/Justfile dev\``, { cause: e });
+    throw new Error(`Porcini doesn't answer at ${PORCINI}: start it with \`${START_PORCINI}\``, { cause: e });
   }
   const body: unknown = await r.json().catch(() => undefined);
   if (!r.ok) throw new Error(`Porcini can't decide: ${(body as { error?: string } | undefined)?.error ?? `HTTP ${r.status}`}`);
+  const its = (body as { network?: unknown } | undefined)?.network;
+  if (its !== network) throw new Error(`the Porcini at ${PORCINI} is on ${typeof its === "string" ? its : "an unknown network"}, and this vault is on ${network}: start the right one with \`${START_PORCINI}\``);
   return body;
 }
 
