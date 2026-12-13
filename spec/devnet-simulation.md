@@ -1,14 +1,15 @@
 # Devnet trading simulation
 
 > Specification of the devnet's trading simulator. Random trader wallets swap
-> on one Minswap DEX V2 pool, and the devnet batcher fills their orders, so the
-> pool sees steady activity like a mainnet pool. Devnet only. Code:
+> on one or more Minswap DEX V2 pools, and the devnet batcher fills their orders, so the
+> pools see steady activity like mainnet pools. Devnet only. Code:
 > `off-chain/minswap/trade-sim.ts` (the decisions, pure) and
 > `off-chain/minswap/simulate.ts` (CLI and service).
 
 ## Overview
 
-The simulator runs two loops against one ADA/token pool (ADA/TKN0 by default):
+The simulator runs two loops against one ADA/token pool (ADA/TKN0 by default), or
+several (`--token TKN0,TKN1`):
 
 - **Traders.** Orders arrive as a Poisson process, 20 a minute by default. At
   each arrival a random trader places one random swap order
@@ -35,14 +36,17 @@ For each order (`drawTrade`):
 1. **Trader:** chosen uniformly among the traders that are not building a
    transaction and have fewer than `--chain` (3) orders in flight. If every
    trader is waiting, the arrival is dropped.
+   - With several pools, the order is for one of them, chosen uniformly. `--rate` is for all
+     pools together.
 2. **Value:** a whole number of ADA, drawn log-uniformly from 5 to 2,000.
 3. **Direction:** the trader buys the token with probability
-   `clamp(0.5 − 5·ln(price/anchor), 0.1, 0.9)`. The anchor is the pool's price
+   `clamp(0.5 − 5·ln(price/anchor), 0.1, 0.9)`. The anchor is that pool's price
    when the run starts.
    - The direction leans back toward the starting price, as arbitrage keeps a
      mainnet pool near the market price. A 1% rise in price gives about a 5%
      lean toward selling.
    - `--no-anchor` makes every trade 50/50, so the price takes a random walk.
+   - `--trend up` makes 9 trades in 10 buys, and `--trend down` sells, so the price runs away.
    - A trader with none of the token buys.
 4. **Amount:** what the value is worth at the pool's spot price.
    - It is capped at half of the trader's holding on the input side.
@@ -79,13 +83,18 @@ after that batch has confirmed. Devnet blocks come every second (slot length
 
 The batcher's loop:
 
-- **Which orders it sees:** every live order for this pool under the order
+- **One batcher for all pools:** it's one wallet, so the pools get their batches one after
+  the other, in one process. A failure on one pool doesn't keep the others waiting.
+- **Which orders it sees:** every live order for its pools under the order
   script's payment credential, in reference order (`batch` in
   `minswap-liquidity.md`). This includes orders this run didn't place.
   - A mainnet batcher finds them through an indexer that answers queries by
     payment credential. The devnet's indexer answers that query with nothing,
     so the batcher also reads each trader's own order address (the order
     script with the trader's stake key) and merges the two.
+  - It also reads the order address without a stake key, where the
+    [vault](vault.md)'s orders wait. Those on pools that this run doesn't trade on get a batch of their own,
+    after the others.
   - The first 3-minute run found no orders at all: it placed 55 and filled
     none.
 - **Which it fills (`selectFillable`):** orders are added greedily, in that
@@ -132,7 +141,8 @@ All records are under `off-chain/minswap/deployed/devnet/simulator/`, so a wiped
 | `service.json` | The service's pid, start time and arguments |
 | `service.log` | The service's output, appended across runs |
 
-The summary covers:
+With several pools, each event has its `token`, and the summary has the totals and then each
+pool's own (`pools` in `status.json`). The summary covers:
 - orders placed, filled and cancelled;
 - buys and sells, and the volume in ADA;
 - batches, and orders per batch;
@@ -157,7 +167,7 @@ A foreground `run` refuses to start while the service runs, because both would b
 ## Invariants
 
 1. **Devnet only.** The simulator refuses any other network.
-2. **One pool.** Every order it places is for the chosen ADA/token pool.
+2. **Only the chosen pools.** Every order it places is for an ADA/token pool of `--token`.
 3. **Only traders trade.** Orders come from accounts 5 to 19, and batches from
    account 1. The protocol wallet and the deployment accounts never place
    orders.

@@ -245,12 +245,13 @@ just vault exit all
 ### The keeper
 
 `just vault keeper` does what [Porcini](porcini.md#decisions-decidets) decides, as the
-manager, and **asks before each transaction**. It can't run without someone there to answer.
+manager, and **asks before each transaction**. Without someone there to answer, it only
+runs with `--yes`, which agrees to everything ([below](#without-anyone-there)).
 
 ```bash
 just -f porcini/Justfile dev     # one terminal: what to do (it needs an hour of history to invest)
-just vault keeper                # another: do it. [--porcini URL] [--every 15]
-just vault batch                 # a third, on the devnet: fill the orders, when it says `wait`
+just vault keeper                # another: do it. [--porcini URL] [--every 15] [--yes]
+just vault batch                 # a third, on the devnet: fill the orders, when it says `wait` (the trading simulator also does)
 ```
 
 - **Porcini only gives the action, the pools and the amounts.** The keeper builds the
@@ -262,8 +263,9 @@ just vault batch                 # a third, on the devnet: fill the orders, when
   move meanwhile. It asks again if an order would return 0.5% less, the NAV or a price
   differs by 0.5%, or the network's fee is 0.2 Ada higher. If the vault or one of the users'
   orders changed, or it can't be built any more, nothing is sent and Porcini is asked again.
-- **An approved transaction is tried 3 times,** as someone else may use the pool first. All
-  tries spend the same UTxOs of the vault, so only one can go through.
+- **An approved transaction is sent up to 10 times.** Every trade replaces the pool that the
+  vault's transactions refer to, so on a busy pool many come too late. All tries spend the
+  same UTxOs of the vault, so only one can go through. What keeps failing is left for 30 s.
 - **Prices first.** If Porcini can't use a price, publishing it is a transaction of its own,
   with its own question. `collect` also works without.
 - It never changes the params, so it can't add a pool or pause the vault. The manager's key
@@ -271,6 +273,42 @@ just vault batch                 # a third, on the devnet: fill the orders, when
 
 It trusts Porcini to decide when and how much, within the vault's limits. Porcini listens on
 this machine only.
+
+#### Without anyone there
+
+`just vault keeper --yes` shows each transaction and sends it. `just -f devnet/Justfile full`
+([`devnet/README.md`](../devnet/README.md)) runs it like that.
+
+- **All the checks above stay**, and so do the vault's scripts: the order's minimum, the
+  price limits, `isAsGood` when it's built again, 10 tries, and the pause after a failure.
+- **It has no limit of its own** on how often or how much it trades. If Porcini decides badly,
+  each trade can cost up to `max_slippage` and `max_dex_fee`, and nobody stops it. It's for
+  the devnet only, as is all of `just vault`. Anywhere else it needs such limits first.
+
+### Scenarios
+
+`just vault scenario` tests the whole system on the devnet: users and traders do something,
+and it waits until the vault has reacted. It moves the user, the traders and the batcher
+(the [simulator](devnet-simulation.md), with its trader wallets), and never the vault.
+
+```bash
+just -f porcini/Justfile dev     # one terminal: decides, at the fast pace
+just vault keeper                # another: answer what it asks
+just vault scenario              # a third: all scenes, or name some: `scenario invest runaway`
+```
+
+| Scene | What happens | It passes when |
+|---|---|---|
+| `deposit` | A user deposits 500 Ada, or what brings the vault to 10,000 | They have their shares |
+| `invest` | Traders get busy on the pool, both ways | The vault has LP tokens of it (right away, if it had some) |
+| `withdraw` | A user withdraws a tenth more than the vault has in Ada, or all they have | They are paid, if need be after a sale |
+| `runaway` | 9 trades in 10 sell the token (`--trend up`: buy it), twice as many as before | At least half of the position is sold |
+| `return` | Trading calms down | The vault has more LP tokens again |
+
+Each has 20 minutes (`--timeout`), and the first that fails ends the run, with what Porcini
+said about the pool. The user is account 5 (`--account`) and the pool ADA/TKN0 (`--pool`).
+It needs the simulator's service stopped. On the emulator, all five take 15 to 25 minutes
+of the chain's time, most of it for `runaway` and `return`.
 
 ### Tests without a devnet
 

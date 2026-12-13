@@ -61,8 +61,8 @@ Porcini measures a pool over a window (default 24 h) from its stored snapshots:
 | `feeApy` | `annualise(growth, elapsed)`, compounded |
 | `priceChange` | `r − 1`, where `r` is the price of B in A at `to` over that at `from` |
 | `impermanentLoss` | `2·√r / (1 + r) − 1` (≤ 0): an LP's value against simply holding the same tokens, for that price change |
-| `ilApy` | `impermanentLoss · year / elapsed`, linear and capped at −1. A deliberately pessimistic yearly rate, since the price may well revert |
-| `netApy` | `feeApy + ilApy` |
+| `ilApy` | `impermanentLoss · year / elapsed`, linear. A deliberately pessimistic yearly rate, since the price may well revert |
+| `netApy` | `(growth + impermanentLoss) · year / elapsed`, linear. It's above 0 exactly when LPs did better over the window than holding. `feeApy + ilApy` would compound only the fees, and so hide a loss: for a day with 0.3% of fees and a price down 30%, +98% (with `ilApy` capped at −1, as it was) instead of −463% |
 | `tvlA` | `2 · reserveA` at `to` (in A, at spot) |
 
 A window needs at least two snapshots more than 0 ms apart. Otherwise the yield is `null`, with a reason.
@@ -139,7 +139,7 @@ The vault's rules are those of [`vault.md`](vault.md), and the code follows `off
 
 **Who pays when a withdrawal forces a sale:** everyone who stays. The contract pays withdrawals at the NAV, which doesn't have the cost of selling. Porcini used to have another model (the withdrawer pays, and a fee above a high-water mark paid in new shares), which wasn't the contract's. Charging the withdrawer would take a change of the contract.
 
-**Prices.** The vault only accepts the oracle's price if it's recent and close to the pool's. If it isn't, the decision says so in `stalePrices`: the price has to be published again first. Porcini then works with the pool's own price, as if the oracle will agree. It counts a price as old at 90% of `oracle_max_age`, so that it's still good when the transaction arrives.
+**Prices.** A trade asks for a new price sooner: as soon as the pool's is more than a quarter of `max_slippage` away. The vault holds the trade's result against the oracle's price, so that gap comes off what the trade may lose, and could keep the vault in a pool that falls. Apart from that, the vault only accepts the oracle's price if it's recent and close to the pool's. If it isn't, the decision says so in `stalePrices`: the price has to be published again first. Porcini then works with the pool's own price, as if the oracle will agree. It counts a price as old at 90% of `oracle_max_age`, so that it's still good when the transaction arrives.
 
 ## Decisions (`decide.ts`)
 
@@ -159,6 +159,21 @@ The vault does one thing at a time: `settle` can't run while orders are in fligh
 The keeper reads `vault`, `action`, `reason`, `stalePrices` and `trades` (`type`, `pool`, `poolId`, `amount`, `reason`), and refuses an answer that it doesn't know: change `parseDecision` in `off-chain/vault/keeper.ts` along with them.
 
 With the trades come a `reason`, and `notes` with what was considered and left, and why.
+
+### Pace
+
+How long Porcini looks before it acts is `PACE`, and each part can be changed by itself:
+
+| Setting | `normal` | `fast` | |
+|---|---|---|---|
+| `POLL_INTERVAL` | 5m | 1m | between snapshots |
+| `WINDOW` | 24h | 5m | a pool is entered on its yield over this |
+| `MIN_HISTORY` | 1h | 3m | once this much is known |
+| `EXIT_WINDOW` | 7d | 10m | a position is left on its yield over this, once half is known |
+
+`fast` is for tests on the devnet, and what `just -f porcini/Justfile dev` uses. It's much too nervous for real pools. Nothing else changes with the pace: a trade still has to earn twice its cost within 30 days, at the yield of the window.
+
+A decision doesn't wait for a poll. It reads the vault and the pools from the chain whenever it's asked for, and the snapshots only give the start of each window.
 
 ### Raising cash
 
