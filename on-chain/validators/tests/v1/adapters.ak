@@ -14,13 +14,13 @@ use minswap/types.{
   Asset, DAOSpecificAmount, Deposit, OAMSignature, OrderDatum, OrderStep,
   PoolDatum, SpecificAmount, SwapExactIn, ZapOut,
 } as minswap
+use tests/enoki/example.{dex_order_datum, dex_owner, vault} as enoki
 use tests/fixtures.{misnamed, output_with, unknown, value}
 use tests/v1/example.{
   alice_key, dex_orders_y, external, feed_x, feed_y, lp_x, lp_y, manager_key,
   oracle_ref, pool_datum, pool_nft, pool_output, pool_x, token_x, token_y,
   wallet,
 }
-use tests/v2/example.{dex_order_datum, dex_owner, vault} as v2
 
 // ## Pools
 

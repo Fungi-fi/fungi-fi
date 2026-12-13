@@ -2,10 +2,12 @@ use bonsai/v2/datums.{ParamsDatum}
 use cardano/address.{Credential, Script, VerificationKey}
 use cardano/script_context.{ScriptContext, Spending}
 use cardano/transaction.{Transaction}
+use enoki/vault
+use tests/enoki/example.{
+  other_hash, params, params_ref, settle_hash, vault_hash,
+}
 use tests/fixtures.{input, misnamed, output, output_with, params_st, ref, value}
 use tests/v1/example.{external, replace} as v1
-use tests/v2/example.{other_hash, params, params_ref, settle_hash, vault_hash}
-use v2/vault
 
 fn with_withdrawal(credential: Credential) -> Transaction {
   Transaction {

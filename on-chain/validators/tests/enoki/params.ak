@@ -1,12 +1,12 @@
 use bonsai/v1/datums.{PoolConfig, Rational} as v1_datums
 use bonsai/v2/datums.{ParamsDatum}
 use cardano/transaction.{Output, Transaction, placeholder}
+use enoki/params as validators
+use tests/enoki/example.{other_hash, params, params_output}
 use tests/fixtures.{input, misnamed, output, output_with, params_st, ref, value}
 use tests/v1/example.{
   admin_at, admin_input, external, manager_key, pool_x, pool_y, wallet,
 } as v1
-use tests/v2/example.{other_hash, params, params_output}
-use v2/params as validators
 
 fn as_data(data: Data) -> Data {
   data

@@ -1,5 +1,5 @@
 //// Each failing test changes one thing in a valid transaction, see
-//// `tests/v2/example`.
+//// `tests/enoki/example`.
 
 use aiken/interval
 use bonsai/types.{AssetClass}
@@ -14,21 +14,21 @@ use cardano/address.{Address, Script}
 use cardano/assets.{Assets}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction, placeholder}
+use enoki/rebalance
 use minswap/types.{OAMSignature,
   OrderAuthorizationMethod, OrderDatum} as minswap
+use tests/enoki/example.{
+  alice_order, collected, collected_value, dex_order, params, params_ref,
+  rebalance_hash, return_output, sent, sent_value, settled, settled_value, share,
+  swap_order, unwinding, unwinding_value, vault, vault_input, vault_output,
+  vault_st, vault_value, zap_in_order,
+}
 use tests/fixtures.{input, output, output_with, params_st, unknown, value}
 use tests/v1/example.{
   alice_key, bob_key, dex_orders_x, dex_orders_y, external, feed_y, lp_x, lp_y,
   manager_at, manager_input, manager_key, oracle_ref, pool_x, pool_y, range,
   replace, t1, token_x, token_y, tokens_only, treasury_key, wallet,
 } as v1
-use tests/v2/example.{
-  alice_order, collected, collected_value, dex_order, params, params_ref,
-  rebalance_hash, return_output, sent, sent_value, settled, settled_value, share,
-  swap_order, unwinding, unwinding_value, vault, vault_input, vault_output,
-  vault_st, vault_value, zap_in_order,
-}
-use v2/rebalance
 
 fn run(redeemer: RebalanceRedeemer, tx: Transaction) -> Bool {
   rebalance.rebalance.withdraw(

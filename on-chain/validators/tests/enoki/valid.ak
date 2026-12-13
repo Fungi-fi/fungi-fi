@@ -2,15 +2,15 @@
 
 use bonsai/v2/datums.{Fill}
 use cardano/address.{Script}
-use tests/fixtures.{params_st, ref}
-use tests/v2/example.{
+use enoki/exit
+use enoki/order
+use enoki/rebalance
+use enoki/settle
+use enoki/vault
+use tests/enoki/example.{
   exit_hash, rebalance_hash, settle_hash, vault_hash, vault_st,
 }
-use v2/exit
-use v2/order
-use v2/rebalance
-use v2/settle
-use v2/vault
+use tests/fixtures.{params_st, ref}
 
 test settle_orders() {
   let tx = example.settle_tx()

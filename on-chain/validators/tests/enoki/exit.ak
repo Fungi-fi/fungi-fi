@@ -4,15 +4,15 @@ use cardano/address.{Script}
 use cardano/assets.{Assets}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{Input, Output, Transaction, placeholder}
+use enoki/exit
+use tests/enoki/example.{
+  exit_hash, initial, initial_value, return_output, sent, sent_value, share,
+  vault, vault_input, vault_output, vault_st, vault_value, zap_in_order,
+}
 use tests/fixtures.{input, misnamed, output, output_with, params_st, value}
 use tests/v1/example.{
   carol_key, external, lp_x, lp_y, range, replace, t1, tokens_only, wallet,
 } as v1
-use tests/v2/example.{
-  exit_hash, initial, initial_value, return_output, sent, sent_value, share,
-  vault, vault_input, vault_output, vault_st, vault_value, zap_in_order,
-}
-use v2/exit
 
 const timeout = t1 - 80_000_000 + 1_209_600_000
 

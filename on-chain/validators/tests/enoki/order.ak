@@ -1,12 +1,12 @@
 use bonsai/v2/datums.{Cancel, Deposit, Fill, Order}
 use cardano/address.{Script, VerificationKey}
 use cardano/transaction.{Output, Transaction, placeholder}
-use tests/fixtures.{input, output, output_with, ref, value}
-use tests/v1/example.{alice_key, bob_key, fee_input, wallet} as v1
-use tests/v2/example.{
+use enoki/order
+use tests/enoki/example.{
   alice_order, order_output, orders, other_hash, rebalance_hash, settle_hash,
 }
-use v2/order
+use tests/fixtures.{input, output, output_with, ref, value}
+use tests/v1/example.{alice_key, bob_key, fee_input, wallet} as v1
 
 fn fill(tx: Transaction) -> Bool {
   order.order.spend(settle_hash, None, Fill, ref(1), tx)

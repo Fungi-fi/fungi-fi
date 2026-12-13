@@ -1,5 +1,5 @@
 //// Each failing test changes one thing in a valid transaction, see
-//// `tests/v2/example`.
+//// `tests/enoki/example`.
 
 use aiken/interval
 use bonsai/types.{AssetClass}
@@ -13,6 +13,12 @@ use cardano/address.{Script}
 use cardano/assets.{Assets}
 use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{Input, Output, Transaction, placeholder}
+use enoki/settle
+use tests/enoki/example.{
+  alice_order, bob_order, initial, initial_value, order, order_output, orders,
+  other_hash, params, params_ref, settle_hash, settled, settled_value, share,
+  vault, vault_input, vault_output, vault_st, vault_value,
+}
 use tests/fixtures.{
   input, misnamed, output, output_with, params_st, unknown, value,
 }
@@ -21,12 +27,6 @@ use tests/v1/example.{
   oracle_ref, pool_nft, pool_output, replace, t1, token_x, token_y, tokens_only,
   wallet,
 } as v1
-use tests/v2/example.{
-  alice_order, bob_order, initial, initial_value, order, order_output, orders,
-  other_hash, params, params_ref, settle_hash, settled, settled_value, share,
-  vault, vault_input, vault_output, vault_st, vault_value,
-}
-use v2/settle
 
 fn run_with(redeemer: SettleRedeemer, tx: Transaction) -> Bool {
   settle.settle.withdraw(params_st, vault_st, redeemer, Script(settle_hash), tx)

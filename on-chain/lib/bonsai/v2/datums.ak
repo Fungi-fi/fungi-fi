@@ -18,7 +18,7 @@ use cardano/assets.{Lovelace}
 @list
 pub type ParamsDatum<pools> {
   /// Scripts that can spend from the vault and mint its shares, by withdrawing.
-  /// They **must check everything**, see `validators/v2/vault`. This stays the first
+  /// They **must check everything**, see `validators/enoki/vault`. This stays the first
   /// field, the only one that the vault reads.
   actions: List<ScriptHash>,
   admin_at: AssetClass,

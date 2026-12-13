@@ -4,17 +4,17 @@ use cardano/certificate.{RegisterCredential, UnregisterCredential}
 use cardano/transaction.{
   DatumHash, InlineDatum, Input, Output, Transaction, placeholder,
 }
+use enoki/dex_owner as validators
 use minswap/types.{OAMSignature, OrderDatum} as minswap
+use tests/enoki/example.{
+  dex_owner, params, params_ref, remove_order, return_output, sent, sent_value,
+  vault_input, vault_output, vault_st, zap_in_order,
+}
 use tests/fixtures.{input, output, output_with, params_st, ref, unknown, value}
 use tests/v1/example.{
   alice_key, external, fee_input, lp_x, manager_input, manager_key, range, t1,
   wallet,
 } as v1
-use tests/v2/example.{
-  dex_owner, params, params_ref, remove_order, return_output, sent, sent_value,
-  vault_input, vault_output, vault_st, zap_in_order,
-}
-use v2/dex_owner as validators
 
 fn vault_ref() -> Input {
   input(95, vault_output(sent_value(), sent()))
