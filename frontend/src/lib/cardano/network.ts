@@ -1,29 +1,27 @@
 import { mainnet, preprod, preview, type Chain } from "@evolution-sdk/evolution";
 
-export type NetworkName = "preprod" | "preview" | "mainnet";
+/** `devnet` is fungi-fi's local Yaci DevKit chain, chosen when INDEXER_URL is set (see env.ts). */
+export type NetworkName = "devnet" | "preprod" | "preview" | "mainnet";
 
-const CHAINS: Record<NetworkName, Chain> = { preprod, preview, mainnet };
-
-function resolveNetwork(): NetworkName {
-  const raw = (process.env.NEXT_PUBLIC_CARDANO_NETWORK ?? "preprod").toLowerCase();
-  return raw === "mainnet" || raw === "preview" ? raw : "preprod";
-}
-
-/** Network shared by the browser and the server (set NEXT_PUBLIC_CARDANO_NETWORK). */
-export const NETWORK: NetworkName = resolveNetwork();
-export const CHAIN: Chain = CHAINS[NETWORK];
+/**
+ * Chains a browser wallet can be on. The devnet has no entry: no CIP-30 wallet reaches
+ * it, so there the page uses the server's dev wallet, and the server builds its own
+ * chain from the devnet's genesis.
+ */
+export const PUBLIC_CHAINS: Record<Exclude<NetworkName, "devnet">, Chain> = { preprod, preview, mainnet };
 
 export const NETWORK_LABEL: Record<NetworkName, string> = {
+  devnet: "Local devnet",
   preprod: "Preprod testnet",
   preview: "Preview testnet",
   mainnet: "Mainnet",
 };
 
-export const EXPLORER_BASE =
-  NETWORK === "mainnet" ? "https://cardanoscan.io" : `https://${NETWORK}.cardanoscan.io`;
-
-export const explorerTx = (hash: string) => `${EXPLORER_BASE}/transaction/${hash}`;
-export const explorerAddress = (address: string) => `${EXPLORER_BASE}/address/${address}`;
+/** Cardanoscan for the public networks. The devnet has no explorer. */
+export function explorerBase(network: NetworkName): string | null {
+  if (network === "devnet") return null;
+  return network === "mainnet" ? "https://cardanoscan.io" : `https://${network}.cardanoscan.io`;
+}
 
 export const FAUCET_URL = "https://docs.cardano.org/cardano-testnets/tools/faucet/";
 

@@ -1,64 +1,50 @@
 "use client";
 
-import { ArrowDownToLine, ArrowUpFromLine, Wallet } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Clock, Wallet, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { adaToLovelace, formatAda, shorten } from "@/lib/cardano/format";
+import { adaToLovelace, formatAda } from "@/lib/cardano/format";
 import { LOVELACE_PER_ADA } from "@/lib/cardano/network";
-import type { RiskLevel, Vault } from "@/lib/vaults";
+import type { UserOrderView } from "@/lib/cardano/types";
+import type { Vault } from "@/lib/vaults";
 import { TxLink, STAGE_LABEL } from "@/components/cards/shared";
-import { Button, CopyButton, Field, Notice, TextInput } from "@/components/ui/controls";
+import { Button, Field, Notice, TextInput } from "@/components/ui/controls";
 import { useWallet } from "@/components/wallet/WalletProvider";
 
-export const RISK: Record<RiskLevel, { level: number; badge: string; dot: string }> = {
-  Low: { level: 1, badge: "bg-aqua-500/15 text-aqua-800 border-aqua-600/30", dot: "bg-aqua-600" },
-  Medium: { level: 2, badge: "bg-amber-100 text-amber-800 border-amber-400/40", dot: "bg-amber-500" },
-  High: { level: 3, badge: "bg-amanita/10 text-amanita border-amanita/30", dot: "bg-amanita" },
-};
+/** Colors for the share pie: `accent` is the user's slice, `rest` the rest of the vault. */
+export const VAULT_THEME = { accent: "#8e56f6", rest: "#d3bffc" };
+
+export const compactNumber = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
+/** What each order locks on top of its amount: 1 ADA the manager keeps, 2 ADA that come back. */
+export const ORDER_OVERHEAD = 3n * LOVELACE_PER_ADA;
 
 /**
- * Per-vault colors for the share pie: `accent` is the user's slice (emphasis);
- * `rest` is the rest of the vault, a lighter step of the same hue that still
- * holds its edge against the light card.
+ * The vault, and the connected user's place in it. Shares are valued at the NAV that
+ * the server reports: Porcini's live one, or the latest `settle`'s.
  */
-export const VAULT_THEME: Record<string, { accent: string; rest: string }> = {
-  chanterelle: { accent: "#8e56f6", rest: "#d3bffc" },
-  morel: { accent: "#0098b8", rest: "#a3e4f2" },
-  amanita: { accent: "#c8432f", rest: "#efb8ab" },
-};
-
-export const compactAda = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
-
-/** The signed-in user's position in a vault (null fields until connected / loaded). */
-export function useVaultPosition(vault: Vault) {
+export function useVaultPosition() {
   const { wallet, summary } = useWallet();
-  const position = summary?.vaults.find((v) => v.id === vault.id) ?? null;
+  const vault = summary?.vault.status === "ok" ? summary.vault : null;
+  const navL = vault ? BigInt(vault.nav) : 0n;
+  const totalShares = vault ? BigInt(vault.totalShares) : 0n;
+  const shares = summary ? BigInt(summary.wallet.shares) : 0n;
   return {
     connected: Boolean(wallet),
     loaded: Boolean(summary),
-    position,
-    depositedL: position ? BigInt(position.lovelace) : 0n,
-    tvlL: BigInt(vault.tvlAda) * LOVELACE_PER_ADA,
+    vault,
+    missing: summary?.vault.status === "missing" ? summary.vault.message : null,
+    navL,
+    totalShares,
+    shares,
+    /** The user's shares at the NAV, rounded down as the vault pays. */
+    valueL: totalShares > 0n ? (shares * navL) / totalShares : 0n,
+    /** Shares that `lovelace` buys at the NAV (rounded down, as `settle` mints). */
+    sharesFor: (lovelace: bigint) => (navL > 0n ? (lovelace * totalShares) / navL : 0n),
+    /** Lovelace that `n` shares are worth at the NAV (rounded down, as `settle` pays). */
+    lovelaceFor: (n: bigint) => (totalShares > 0n ? (n * navL) / totalShares : 0n),
+    orders: summary?.orders ?? [],
   };
-}
-
-export function RiskBadge({ risk }: { risk: RiskLevel }) {
-  return (
-    <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-bold ${RISK[risk].badge}`}>
-      {risk} risk
-    </span>
-  );
-}
-
-export function RiskDots({ risk, className = "h-8" }: { risk: RiskLevel; className?: string }) {
-  const { level, dot } = RISK[risk];
-  return (
-    <span className={`flex items-center gap-1 ${className}`} aria-label={`${risk} risk`}>
-      {[1, 2, 3].map((n) => (
-        <span key={n} className={`h-2.5 flex-1 rounded-full ${n <= level ? dot : "bg-bark/10"}`} />
-      ))}
-    </span>
-  );
 }
 
 export function Stat({ label, children, large }: { label: string; children: ReactNode; large?: boolean }) {
@@ -72,42 +58,73 @@ export function Stat({ label, children, large }: { label: string; children: Reac
   );
 }
 
-/** APY, TVL and risk, the three figures every vault shows. */
-export function VaultStats({ vault, large }: { vault: Vault; large?: boolean }) {
+/** Lovelace per million shares, as ADA: shares start at one lovelace each. */
+function sharePrice(navL: bigint, totalShares: bigint): string {
+  if (totalShares === 0n) return "—";
+  const perMillion = (Number(navL) / Number(totalShares)) * 1_000_000;
+  return (perMillion / 1_000_000).toFixed(4);
+}
+
+/** The vault's value, its share price, and how many orders wait for `settle`. */
+export function VaultStats({ large }: { large?: boolean }) {
+  const { vault, navL, totalShares } = useVaultPosition();
+  const dash = <span className="text-bark-light">—</span>;
   return (
     <dl className="grid grid-cols-3 gap-2">
-      <Stat label="APY" large={large}>
-        <span className="text-brand-600">{vault.apy.toFixed(1)}%</span>
+      <Stat label="Vault value" large={large}>
+        {vault ? (
+          <>
+            {compactNumber.format(Number(navL / LOVELACE_PER_ADA))}
+            <span className="ml-1 text-base text-brand-600">₳</span>
+          </>
+        ) : (
+          dash
+        )}
       </Stat>
-      <Stat label="TVL" large={large}>
-        {compactAda.format(vault.tvlAda)}
-        <span className="ml-1 text-base text-brand-600">₳</span>
+      <Stat label="₳ per M shares" large={large}>
+        {vault ? <span className="text-brand-600">{sharePrice(navL, totalShares)}</span> : dash}
       </Stat>
-      <Stat label="Risk" large={large}>
-        <RiskDots risk={vault.risk} className={large ? "h-9" : "h-8"} />
+      <Stat label="Waiting orders" large={large}>
+        {vault ? vault.waitingOrders : dash}
       </Stat>
     </dl>
   );
 }
 
-/** Dark panel with the user's deposit and their deposit address. */
-export function DepositPanel({ vault }: { vault: Vault }) {
-  const { connected, loaded, position, depositedL } = useVaultPosition(vault);
+/** Where the NAV comes from, and whether the vault is paused. */
+export function VaultNotes() {
+  const { vault, missing } = useVaultPosition();
+  if (missing) return <Notice tone="error">{missing}</Notice>;
+  if (!vault) return null;
+  return (
+    <div className="space-y-2">
+      {vault.paused && <Notice tone="error">The vault is paused by its admin: it takes no deposits for now.</Notice>}
+      {vault.navSource === "last-settle" && (
+        <p className="text-xs text-bark-light">
+          Valued at the latest settle. {vault.navNote} Start Porcini for the live value.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Dark panel with the user's shares and what they're worth. */
+export function PositionPanel() {
+  const { connected, loaded, shares, valueL } = useVaultPosition();
   return (
     <div className="flex items-end justify-between gap-3 rounded-2xl bg-gradient-to-br from-brand-900 to-bark px-4 py-3.5 text-cream">
       <div>
-        <p className="text-[11px] font-bold tracking-widest text-aqua-200 uppercase">Your deposit</p>
+        <p className="text-[11px] font-bold tracking-widest text-aqua-200 uppercase">Your position</p>
         <p className="font-display text-3xl font-semibold">
-          {connected ? (loaded ? formatAda(depositedL) : "…") : "—"} <span className="text-aqua-500">₳</span>
+          {connected ? (loaded ? `≈ ${formatAda(valueL)}` : "…") : "—"} <span className="text-aqua-500">₳</span>
         </p>
       </div>
-      {position && (
-        <div className="text-right text-[11px] text-aqua-200/80">
-          <p className="font-mono" title={position.address}>
-            {shorten(position.address, 10, 5)}
-          </p>
-          <CopyButton text={position.address} label="Copy address" />
-        </div>
+      {connected && loaded && (
+        <p className="text-right text-[11px] text-aqua-200/80">
+          <span className="font-mono text-sm font-bold text-cream">{compactNumber.format(Number(shares))}</span>
+          <br />
+          shares
+        </p>
       )}
     </div>
   );
@@ -116,26 +133,36 @@ export function DepositPanel({ vault }: { vault: Vault }) {
 type Mode = "deposit" | "withdraw";
 
 /** Deposit / withdraw tabs and form, or a connect button when no wallet is connected. */
-export function VaultActions({ vault }: { vault: Vault }) {
+export function VaultActions() {
   const { wallet, summary, deposit, withdraw, pending, setPickerOpen } = useWallet();
-  const { depositedL } = useVaultPosition(vault);
+  const { vault, shares, sharesFor, lovelaceFor } = useVaultPosition();
   const [mode, setMode] = useState<Mode>("deposit");
   const [amount, setAmount] = useState("");
   const [result, setResult] = useState<{ mode: Mode; hash: string } | null>(null);
 
   const walletL = summary ? BigInt(summary.wallet.lovelace) : 0n;
   const lovelace = adaToLovelace(amount);
-  const available = mode === "deposit" ? walletL : depositedL;
-  const tooMuch = lovelace !== null && summary !== null && lovelace > available;
+  // A withdrawal is entered in ADA and sent as the shares that are worth it.
+  const sharesToWithdraw = lovelace !== null ? sharesFor(lovelace) : null;
+  const tooMuch =
+    lovelace !== null &&
+    summary !== null &&
+    (mode === "deposit" ? lovelace + ORDER_OVERHEAD > walletL : (sharesToWithdraw ?? 0n) > shares);
   const invalid = amount !== "" && lovelace === null;
-  const busy =
-    pending && pending.vaultId === vault.id && pending.action === mode ? STAGE_LABEL[pending.stage] : undefined;
+  const busy = pending && pending.action === mode ? STAGE_LABEL[pending.stage] : undefined;
+  const closed = !vault || (mode === "deposit" && vault.paused);
 
   async function submit(all = false) {
     setResult(null);
-    const value = all ? "all" : lovelace;
-    if (value === null) return;
-    const hash = mode === "deposit" ? await deposit(vault.id, value as bigint) : await withdraw(vault.id, value);
+    let hash: string | null = null;
+    if (mode === "deposit") {
+      if (lovelace === null) return;
+      hash = await deposit(lovelace);
+    } else {
+      const n = all ? "all" : sharesToWithdraw;
+      if (n === null || n === 0n) return;
+      hash = await withdraw(n);
+    }
     if (hash) {
       setResult({ mode, hash });
       setAmount("");
@@ -149,6 +176,13 @@ export function VaultActions({ vault }: { vault: Vault }) {
       </Button>
     );
   }
+
+  const estimate =
+    lovelace !== null && lovelace > 0n && vault
+      ? mode === "deposit"
+        ? `≈ ${compactNumber.format(Number(sharesFor(lovelace)))} shares`
+        : `${compactNumber.format(Number(sharesToWithdraw ?? 0n))} shares, ≈ ${formatAda(lovelaceFor(sharesToWithdraw ?? 0n))} ₳`
+      : null;
 
   return (
     <div className="space-y-4">
@@ -177,8 +211,13 @@ export function VaultActions({ vault }: { vault: Vault }) {
       </div>
 
       <Field
-        label={mode === "deposit" ? "Amount to deposit" : "Amount to withdraw"}
-        hint={summary && `Available: ${formatAda(available)} ₳`}
+        label={mode === "deposit" ? "Amount to deposit" : "Value to withdraw"}
+        hint={
+          summary &&
+          (mode === "deposit"
+            ? `In wallet: ${formatAda(walletL)} ₳`
+            : `Yours: ≈ ${formatAda(lovelaceFor(shares))} ₳`)
+        }
       >
         <TextInput
           inputMode="decimal"
@@ -189,8 +228,15 @@ export function VaultActions({ vault }: { vault: Vault }) {
         />
       </Field>
 
+      {estimate && !invalid && !tooMuch && <p className="-mt-2 text-xs font-semibold text-bark-light">{estimate}</p>}
       {(invalid || tooMuch) && (
-        <Notice tone="error">{invalid ? "Enter an amount like 12.5" : "That's more than is available."}</Notice>
+        <Notice tone="error">
+          {invalid
+            ? "Enter an amount like 12.5"
+            : mode === "deposit"
+              ? "That, plus the order's 3 ADA, is more than your wallet holds."
+              : "That's more than your shares are worth."}
+        </Notice>
       )}
 
       <div className="flex gap-2">
@@ -198,16 +244,16 @@ export function VaultActions({ vault }: { vault: Vault }) {
           variant={mode === "deposit" ? "primary" : "secondary"}
           className="flex-1 py-3"
           busy={busy}
-          disabled={!lovelace || tooMuch || Boolean(pending)}
+          disabled={closed || !lovelace || tooMuch || Boolean(pending)}
           onClick={() => void submit()}
         >
-          {mode === "deposit" ? "Deposit" : "Withdraw"}
+          {mode === "deposit" ? "Place deposit order" : "Place withdrawal order"}
         </Button>
         {mode === "withdraw" && (
           <Button
             variant="ghost"
             className="py-3"
-            disabled={depositedL === 0n || Boolean(pending)}
+            disabled={closed || shares === 0n || Boolean(pending)}
             onClick={() => void submit(true)}
           >
             Withdraw all
@@ -215,22 +261,79 @@ export function VaultActions({ vault }: { vault: Vault }) {
         )}
       </div>
 
+      <p className="text-xs leading-relaxed text-bark-light">
+        An order locks 3 ADA more: the manager keeps 1 ADA for filling it, and 2 ADA come back with your{" "}
+        {mode === "deposit" ? "shares" : "Ada"}. It&apos;s filled at the vault&apos;s value at the next settle, and
+        you can cancel it until then.
+      </p>
+
       {result && (
         <Notice tone="success">
-          {result.mode === "deposit" ? "Deposited." : "Withdrawn to your wallet."} Tx <TxLink hash={result.hash} />
+          Order placed. It waits for the manager&apos;s settle. Tx <TxLink hash={result.hash} />
         </Notice>
       )}
     </div>
   );
 }
 
+function OrderRow({ order }: { order: UserOrderView }) {
+  const { cancel, pending } = useWallet();
+  const Icon = order.action === "deposit" ? ArrowDownToLine : ArrowUpFromLine;
+  return (
+    <li className="flex items-center gap-3 rounded-2xl bg-parchment/70 px-3 py-2">
+      <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-brand-100 text-brand-800">
+        <Icon className="size-4" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-bold">
+          {order.action === "deposit"
+            ? `Deposit ${formatAda(order.amount)} ₳`
+            : `Withdraw ${compactNumber.format(Number(order.amount))} shares`}
+        </span>
+        <span className="flex items-center gap-1 text-xs text-bark-light">
+          <Clock className="size-3" /> Waiting for the manager&apos;s settle
+        </span>
+      </span>
+      <Button
+        variant="ghost"
+        className="px-3 py-1.5 text-xs"
+        busy={pending?.action === "cancel" ? STAGE_LABEL[pending.stage] : undefined}
+        disabled={Boolean(pending)}
+        onClick={() => void cancel([order.ref])}
+        title={`Cancel: ${formatAda(order.lovelace)} ₳ come back, less the network fee`}
+      >
+        <X className="size-3.5" /> Cancel
+      </Button>
+    </li>
+  );
+}
+
+/** The user's orders waiting at the order address. They disappear once filled or cancelled. */
+export function PendingOrders() {
+  const { orders } = useVaultPosition();
+  if (orders.length === 0) return null;
+  return (
+    <div>
+      <p className="mb-2 text-[11px] font-bold tracking-widest text-bark-light uppercase">Your waiting orders</p>
+      <ul className="space-y-1.5">
+        {orders.map((o) => (
+          <OrderRow key={o.ref} order={o} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Share of the vault as a percentage string that stays readable for tiny positions. */
-export function formatShare(depositedL: bigint, tvlL: bigint): string {
-  if (depositedL === 0n || tvlL === 0n) return "0%";
-  const pct = (Number(depositedL) / Number(tvlL)) * 100;
+export function formatShare(part: bigint, whole: bigint): string {
+  if (part === 0n || whole === 0n) return "0%";
+  const pct = (Number(part) / Number(whole)) * 100;
   if (pct >= 100) return "100%";
   if (pct < 0.0001) return "<0.0001%";
   return `${pct >= 1 ? pct.toFixed(2) : pct.toPrecision(2)}%`;
 }
 
 export const lovelaceToAda = (l: bigint) => Number(l) / Number(LOVELACE_PER_ADA);
+
+/** Only so that the detail view can label the vault. */
+export type { Vault };

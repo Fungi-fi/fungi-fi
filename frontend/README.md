@@ -1,61 +1,105 @@
-# FungiFi 🍄
+# FungiFi frontend 🍄
 
-A mushroom-themed Cardano wallet companion built with Next.js 16 and the
-[Evolution SDK](https://github.com/IntersectMBO/evolution-sdk). The UI is a set of floating cards:
+The users' side of fungi-fi's vault ([`spec/vault.md`](../spec/vault.md)), built with Next.js 16 and the
+[Evolution SDK](https://github.com/IntersectMBO/evolution-sdk). A user can:
 
-| Card | What it does |
-| --- | --- |
-| **The Forager** | Detects CIP-30 browser wallets (Lace, Eternl, …), connects and disconnects |
-| **Forest Floor** | Wallet balance, tokens, UTxOs, and how much is stored in the cellar |
-| **The Cellar** | **Deposit** ADA into, and **withdraw** it from, a personal vault |
-| **Spore Post** | Send ADA to any address |
-| **Mycelium Log** | Transactions submitted from this browser, with explorer links |
-| **Field Notes** | Network, provider, faucet link |
+- **deposit**: place an order that pays Ada into the vault, for shares;
+- **withdraw**: place an order that hands shares back, for Ada;
+- **cancel** either one, until it's filled.
 
-## Run it
+The page doesn't fill orders. The vault's manager does, with `settle`: [Porcini](../spec/porcini.md)
+decides when, and `just vault keeper` builds the transaction and asks before sending it. Shares are minted
+and paid at the NAV of that `settle`, so the figures the page shows before then are estimates.
+
+> **Not audited, and not ready for mainnet** (see `spec/vault.md`, Open points). It runs on the local
+> devnet today. Preprod will work once the vault is set up there (`off-chain/preprod.md`).
+
+## Run it on the devnet
+
+Each of these runs in its own terminal, from fungi-fi's root:
 
 ```bash
-npm install
-cp .env.example .env.local   # optional: the defaults work
-npm run dev
+just -f devnet/Justfile dev                 # 1. the local chain; writes INDEXER_URL into .env
+just -f off-chain/Justfile minswap all      # 2. once per devnet: Minswap, its tokens and pools
+just -f off-chain/Justfile vault setup      # 3. once per devnet: the vault; writes vault.json
+just -f porcini/Justfile dev                # 4. the vault's live value, and the manager's decisions
+just -f off-chain/Justfile vault keeper     # 5. the manager: settles orders, asking y/n first
+just -f frontend/Justfile dev               # 6. this page, on http://localhost:3001
 ```
 
-Open http://localhost:3000, switch your wallet to the **preprod** testnet, and get test ADA from the
-[faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/).
+Steps 2 and 3 need `MNEMONIC` in `off-chain/.env.local` (see `off-chain/.env.example`). Porcini (4) is
+optional. Without it, the page shows the vault's value at the latest `settle`, and nobody decides when to
+settle: run `just -f off-chain/Justfile vault settle` yourself.
 
-| Variable | Default | Notes |
+On the page, open the wallet menu and choose **Devnet wallet**, then:
+
+1. **Get 1,000 ADA from the devnet faucet** (in the wallet menu).
+2. **Deposit** 100 ADA. The order shows under *Your waiting orders*.
+3. Let the manager settle: say `y` to the keeper, or run `vault settle`. Within about 10 s the order
+   disappears and your shares show in *Your position*.
+4. **Withdraw** (an ADA value, or *Withdraw all*), then settle again: the Ada comes back to the wallet.
+5. Place an order and **Cancel** it before a settle: everything comes back, less the network fee.
+
+`just -f off-chain/Justfile vault status` and Porcini's `GET http://127.0.0.1:3000/vault` show the same
+figures from the manager's side.
+
+### The devnet wallet
+
+No browser wallet (Lace, Eternl, …) can reach a local devnet. So on the devnet, and only there, the server
+holds a throwaway recovery phrase and signs for the page. It uses `DEV_MNEMONIC` from
+`frontend/.env.local`, else `MNEMONIC` from `off-chain/.env.local`, at account 5 (`DEV_ACCOUNT`). That's the
+same user as `just vault deposit`, so the CLI and the page see the same shares and orders. Its route
+(`/api/dev-wallet`) answers 404 on any other network.
+
+## Run it on a public network
+
+Without `INDEXER_URL` in fungi-fi's `.env`, the page uses `CARDANO_NETWORK` (or `NEXT_PUBLIC_CARDANO_NETWORK`
+in `frontend/.env.local`), preprod by default. It connects CIP-30 browser wallets as before, and reads the
+vault from `off-chain/minswap/deployed/<network>/vault.json`. Until a vault is set up there, the card says
+so.
+
+| Variable (in `frontend/.env.local`) | Default | Notes |
 | --- | --- | --- |
-| `NEXT_PUBLIC_CARDANO_NETWORK` | `preprod` | `preprod`, `preview` or `mainnet` |
-| `BLOCKFROST_PROJECT_ID` | none | Server-only. If unset, the public Koios API is used |
+| `PORCINI_URL` | `http://127.0.0.1:3000` | For the vault's live value. Optional |
+| `FUNGI_FI_DIR` | `..` | fungi-fi's root: `.env`, `off-chain/` |
+| `DEV_MNEMONIC`, `DEV_ACCOUNT` | off-chain's `MNEMONIC`, 5 | Devnet only |
+| `BLOCKFROST_PROJECT_ID` | none | Public networks. Without it, the public Koios API |
 | `KOIOS_TOKEN` / `KOIOS_URL` | none | Optional Koios overrides |
 
 ## How it works
 
-Evolution SDK splits work so that keys and provider credentials never mix:
-
 ```
-Browser (CIP-30 wallet)              Next.js route handlers (provider)
-───────────────────────              ─────────────────────────────────
-Client.make(chain).withCip30(api)    Client.make(chain).withBlockfrost|withKoios(...)
- address(), getUtxos()  ──────────►  /api/tx/build: read-only client .withAddress(user)
-                                     builds the unsigned tx (coin selection + fee)
- signTx(txCbor) ◄────────────────── txCbor
- addVKeyWitnessesHex ─────────────►  /api/tx/submit → provider.submitTx
+Browser                                  Next.js route handlers (server)
+───────                                  ───────────────────────────────
+GET /api/config ──────────────────────►  network, from fungi-fi's .env (devnet if INDEXER_URL)
+wallet address (+ CIP-30 UTxOs) ──────►  /api/wallet: balance, shares, the vault, my orders
+                                         /api/tx/build: the unsigned order (or cancel)
+CIP-30 signTx, or /api/dev-wallet ◄────  txCbor
+signed tx ────────────────────────────►  /api/tx/submit → provider.submitTx
 ```
 
-- `src/lib/cardano/server.ts`: provider client, cellar derivation, and the transaction builders
-- `src/lib/cardano/browser.ts`: wallet detection, connect, and build → sign → submit
-- `src/components/wallet/WalletProvider.tsx`: React state shared by the cards
+- `src/lib/fungi/vault.ts`: where the vault is (`vault.json`), its datums, the order datum, Porcini.
+  A port of `off-chain/vault/data.ts`, since components share no code: keep it in step.
+- `src/lib/cardano/server.ts`: the wallet's context, the summary, and the three transactions.
+- `src/lib/cardano/provider.ts`: Yaci (with the fixes from `off-chain/src/node.ts`), Blockfrost or Koios,
+  and the devnet wallet.
+- `src/lib/cardano/browser.ts`, `src/components/wallet/WalletProvider.tsx`: wallets, and the page's state.
+  It looks again every 10 s while one of your orders waits.
 
-### The Cellar (deposit / withdraw)
+### The transactions
 
-The cellar is a per-user **native script** (`ScriptPubKey(owner payment key hash)`), so only the
-owner's key can spend from it. There's no Plutus and no collateral. Its address reuses the owner's
-stake credential, so ADA in the cellar stays delegated.
+| Action | What it does |
+| --- | --- |
+| Deposit | Pays `amount + 3 ADA` to the order address, with an inline order datum: `[owner, payout, Deposit(amount), fee 1 ADA, min_out 1]` |
+| Withdraw | Pays the shares and 3 ADA to the order address, with `Withdraw(shares)` |
+| Cancel | Spends your orders with the `Cancel` redeemer, using the order script's reference UTxO, signed by your key |
 
-- **Deposit**: pay ADA to the cellar address.
-- **Withdraw**: `attachScript` → `collectFrom(all cellar UTxOs)` → `addSigner(owner)`. Whatever
-  stays behind is paid back to the cellar, and the rest goes to the wallet as change. Note that
-  `attachScript` must come before `collectFrom`, or the builder asks for a Plutus redeemer.
+Of the 3 ADA, the manager keeps 1 for filling the order, and 2 come back with the shares or the Ada.
+`min_out` is 1, as for the CLI. The vault fills the order at its NAV, whatever the page estimated.
 
-Anyone can deposit into a cellar if they know its address. Only the owner can withdraw.
+## Checks
+
+```bash
+just -f frontend/Justfile test     # typecheck and lint
+just -f frontend/Justfile build    # production build
+```

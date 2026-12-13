@@ -13,6 +13,7 @@ fungi-fi/
 ├── infra/                      # Infrastructure services
 ├── devnet/                     # Yaci DevKit (TypeScript)
 ├── porcini/                    # Minswap V2 pool indexer (TypeScript)
+├── frontend/                   # FungiFi web app: deposit into / withdraw from the vault (Next.js)
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
 ├── spec/                       # Protocol specification (plain Markdown)
 └── README.md
@@ -68,6 +69,16 @@ just -f porcini/Justfile dev       # terminal 2
 ```
 
 `just test` runs its unit tests, and `just test-integration` runs its devnet test. See [`porcini/README.md`](porcini/README.md).
+
+## Frontend: the FungiFi web app
+
+The `frontend/` directory is the users' side of the vault: they place deposit and withdrawal orders, see them wait, and cancel them. The manager fills them with `settle`, as Porcini decides and `just vault keeper` carries out. On the devnet the page signs with a devnet-only wallet on the server, because browser wallets can't reach a local chain.
+
+```bash
+just -f frontend/Justfile dev      # http://localhost:3001
+```
+
+`just build` builds it, and `just test` typechecks and lints it. The whole devnet walkthrough is in [`frontend/README.md`](frontend/README.md).
 
 ## Network
 

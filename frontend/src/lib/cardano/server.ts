@@ -7,9 +7,7 @@ import {
   AddressEras,
   Assets,
   CBOR,
-  Client,
   KeyHash,
-  NativeScripts,
   Schema,
   Script,
   ScriptHash,
@@ -20,49 +18,30 @@ import {
   UTxO,
 } from "@evolution-sdk/evolution";
 
-import { findVault, VAULTS, type Vault } from "../vaults";
-import { CHAIN, NETWORK } from "./network";
-import type { BuildRequest, BuildResponse, SummaryResponse } from "./types";
+import {
+  CANCEL_REDEEMER,
+  decodeParamsPaused,
+  decodeUserOrder,
+  decodeVaultDatum,
+  fetchPorciniVault,
+  inline,
+  inlineData,
+  loadVaultRecord,
+  NoVault,
+  ORDER_ADA,
+  ORDER_FEE,
+  userOrderDatum,
+  type UserOrder,
+  type VaultRecord,
+} from "../fungi/vault";
+import { getProvider, type Provider } from "./provider";
+import type { BuildRequest, BuildResponse, SummaryResponse, UserOrderView, VaultInfo } from "./types";
 
 /** Error whose message is safe and useful to show the user. */
 export class UserError extends Error {}
 
-/** Smallest output we allow to stay behind in the cellar (min-UTxO is ~1 ADA). */
-const MIN_CELLAR_REMAINDER = 1_500_000n;
-/** Smallest payment we allow, to stay clear of the min-UTxO rule. */
-const MIN_PAYMENT = 1_000_000n;
-
-const KOIOS_URL: Record<typeof NETWORK, string> = {
-  mainnet: "https://api.koios.rest/api/v1",
-  preprod: "https://preprod.koios.rest/api/v1",
-  preview: "https://preview.koios.rest/api/v1",
-};
-
-/**
- * Provider-backed Evolution client. Keys stay on the server: Blockfrost when
- * BLOCKFROST_PROJECT_ID is set, otherwise the public Koios endpoint.
- */
-function makeProvider(): { client: Client.ReadClient; name: string } {
-  const projectId = process.env.BLOCKFROST_PROJECT_ID;
-  if (projectId) {
-    return {
-      name: "Blockfrost",
-      client: Client.make(CHAIN).withBlockfrost({
-        baseUrl: `https://cardano-${NETWORK}.blockfrost.io/api/v0`,
-        projectId,
-      }),
-    };
-  }
-  return {
-    name: "Koios",
-    client: Client.make(CHAIN).withKoios({
-      baseUrl: process.env.KOIOS_URL ?? KOIOS_URL[NETWORK],
-      token: process.env.KOIOS_TOKEN || undefined,
-    }),
-  };
-}
-
-const provider = makeProvider();
+/** Smallest deposit we allow. The vault itself has no minimum; this keeps orders worth their fee. */
+const MIN_DEPOSIT = 1_000_000n;
 
 // ── Wallet context ───────────────────────────────────────────────────────────
 
@@ -74,14 +53,10 @@ export function parseCip30Utxo(hex: string): UTxO.UTxO {
   }
   const input = TransactionInput.fromCBORBytes(CBOR.toCBORBytes(decoded[0]));
   const output = TransactionOutput.fromCBORBytes(CBOR.toCBORBytes(decoded[1]));
-  const address = Schema.decodeSync(Address.FromBytes)(
-    Schema.encodeSync(AddressEras.FromBytes)(output.address),
-  );
+  const address = Schema.decodeSync(Address.FromBytes)(Schema.encodeSync(AddressEras.FromBytes)(output.address));
   const amount = output.amount;
   const assets =
-    amount._tag === "WithAssets"
-      ? Assets.withMultiAsset(amount.coin, amount.assets)
-      : Assets.fromLovelace(amount.coin);
+    amount._tag === "WithAssets" ? Assets.withMultiAsset(amount.coin, amount.assets) : Assets.fromLovelace(amount.coin);
   const isBabbage = output._tag === "BabbageTransactionOutput";
   return new UTxO.UTxO({
     transactionId: input.transactionId,
@@ -93,15 +68,15 @@ export function parseCip30Utxo(hex: string): UTxO.UTxO {
   });
 }
 
-function parseAddress(bech32: string, what: string): Address.Address {
+function parseAddress(p: Provider, bech32: string, what: string): Address.Address {
   let address: Address.Address;
   try {
     address = Address.fromBech32(bech32.trim());
   } catch {
     throw new UserError(`That ${what} doesn't look like a valid Cardano address.`);
   }
-  if (address.networkId !== CHAIN.id) {
-    throw new UserError(`That ${what} belongs to a different network than ${NETWORK}.`);
+  if (address.networkId !== p.client.chain.id) {
+    throw new UserError(`That ${what} belongs to a different network than ${p.conn.network}.`);
   }
   return address;
 }
@@ -109,6 +84,8 @@ function parseAddress(bech32: string, what: string): Address.Address {
 interface WalletContext {
   bech32: string;
   address: Address.Address;
+  /** The payment key hash: who signs, and who may cancel the wallet's orders. */
+  keyHash: KeyHash.KeyHash;
   utxos: UTxO.UTxO[];
 }
 
@@ -116,11 +93,15 @@ interface WalletContext {
 const MAX_CHECKED_ADDRESSES = 20;
 
 async function walletContext(
+  p: Provider,
   bech32: string,
   utxoHexes: string[] | undefined,
   spent: string[] | undefined,
 ): Promise<WalletContext> {
-  const address = parseAddress(bech32, "wallet address");
+  const address = parseAddress(p, bech32, "wallet address");
+  const credential = address.paymentCredential;
+  if (credential._tag !== "KeyHash") throw new UserError("The vault needs a wallet with a key-based payment address.");
+
   let utxos: UTxO.UTxO[];
   try {
     utxos = (utxoHexes ?? []).map(parseCip30Utxo);
@@ -136,36 +117,36 @@ async function walletContext(
 
   // Wallets spread funds over many addresses, so the CIP-30 list says which
   // addresses to look at; the chain says which of those UTxOs still exist.
-  utxos = await keepLiveUtxos(utxos);
+  utxos = await keepLiveUtxos(p, utxos);
 
-  // Fall back to the provider only if the wallet gave us nothing usable.
+  // The dev wallet sends none, and a CIP-30 wallet may give nothing usable: ask the chain.
   if (utxos.length === 0) {
-    utxos = (await getUtxosSafe(address)).filter((u) => !recentlySpent.has(UTxO.toOutRefString(u)));
+    utxos = (await getUtxosSafe(p, address)).filter((u) => !recentlySpent.has(UTxO.toOutRefString(u)));
   }
-  return { bech32, address, utxos };
+  return { bech32, address, keyHash: credential, utxos };
 }
 
 /**
  * Keep only the wallet UTxOs the provider still sees as unspent. If the check
  * itself fails, trust the wallet's list rather than block the user.
  */
-async function keepLiveUtxos(utxos: UTxO.UTxO[]): Promise<UTxO.UTxO[]> {
+async function keepLiveUtxos(p: Provider, utxos: UTxO.UTxO[]): Promise<UTxO.UTxO[]> {
   if (utxos.length === 0) return utxos;
   const addresses = [...new Map(utxos.map((u) => [Address.toBech32(u.address), u.address])).values()];
   if (addresses.length > MAX_CHECKED_ADDRESSES) return utxos;
   try {
-    const onChain = await Promise.all(addresses.map(getUtxosSafe));
+    const onChain = await Promise.all(addresses.map((a) => getUtxosSafe(p, a)));
     const live = new Set(onChain.flat().map(UTxO.toOutRefString));
     return utxos.filter((u) => live.has(UTxO.toOutRefString(u)));
   } catch (e) {
-    console.warn("[chanterelle] couldn't verify wallet UTxOs against the chain", e);
+    console.warn("[fungi-fi] couldn't verify wallet UTxOs against the chain", e);
     return utxos;
   }
 }
 
-async function getUtxosSafe(address: Address.Address): Promise<UTxO.UTxO[]> {
+async function getUtxosSafe(p: Provider, address: Address.Address | string): Promise<UTxO.UTxO[]> {
   try {
-    return await provider.client.getUtxos(address);
+    return [...(await p.client.getUtxos(typeof address === "string" ? Address.fromBech32(address) : address))];
   } catch (e) {
     // An address that has never been used is "not found" on some providers.
     if (/404|not.?found/i.test(errorMessage(e))) return [];
@@ -173,34 +154,79 @@ async function getUtxosSafe(address: Address.Address): Promise<UTxO.UTxO[]> {
   }
 }
 
-// ── Vaults: per-user native-script addresses ─────────────────────────────────
+// ── The vault on chain ───────────────────────────────────────────────────────
 
-function vaultById(id: unknown): Vault {
-  const vault = typeof id === "string" ? findVault(id) : undefined;
-  if (!vault) throw new UserError("Unknown vault.");
-  return vault;
+interface OrderUtxo {
+  utxo: UTxO.UTxO;
+  order: UserOrder;
 }
 
-/**
- * A vault is a native script that requires the owner's payment-key signature.
- * Salt 0 is the bare signature check; each further salt wraps it in one more
- * `ScriptAll`, which changes the script hash (so each vault gets its own
- * address) without changing who can spend. The address keeps the owner's
- * stake credential, so ADA stored there stays delegated. No Plutus, no collateral.
- */
-export function deriveVault(owner: Address.Address, vault: Vault) {
-  const credential = owner.paymentCredential;
-  if (credential._tag !== "KeyHash") {
-    throw new UserError("Vaults need a wallet with a key-based payment address.");
+interface VaultOnChain {
+  record: VaultRecord;
+  datum: ReturnType<typeof decodeVaultDatum>;
+  cash: bigint;
+  paused: boolean;
+  /** Every user's orders waiting at the order address. */
+  orders: OrderUtxo[];
+}
+
+const holds = (u: UTxO.UTxO, unit: string) => Assets.getByUnit(u.assets, unit) > 0n;
+
+async function readVault(p: Provider): Promise<VaultOnChain> {
+  const record = loadVaultRecord(p.conn);
+  const [atVault, atParams, atOrders] = await Promise.all([
+    getUtxosSafe(p, record.vaultAddress),
+    getUtxosSafe(p, record.paramsAddress),
+    getUtxosSafe(p, record.orderAddress),
+  ]);
+  const vault = atVault.find((u) => holds(u, record.vaultToken));
+  const params = atParams.find((u) => holds(u, record.paramsToken));
+  const vaultData = vault && inlineData(vault);
+  const paramsData = params && inlineData(params);
+  if (!vaultData || !paramsData) {
+    throw new NoVault("vault.json names a vault that isn't on this chain. Was the devnet reset? Run `just vault setup` again.");
   }
-  let script = NativeScripts.makeScriptPubKey(credential.hash);
-  for (let i = 0; i < vault.salt; i++) script = NativeScripts.makeScriptAll([script.script]);
-  const address = new Address.Address({
-    networkId: owner.networkId,
-    paymentCredential: ScriptHash.fromScript(script),
-    stakingCredential: owner.stakingCredential,
-  });
-  return { script, address, ownerKeyHash: credential as KeyHash.KeyHash };
+  const orders: OrderUtxo[] = [];
+  for (const utxo of atOrders) {
+    const data = inlineData(utxo);
+    if (!data) continue;
+    try {
+      orders.push({ utxo, order: decodeUserOrder(data) });
+    } catch {
+      // Anyone can pay to the order address: skip what isn't an order.
+    }
+  }
+  return {
+    record,
+    datum: decodeVaultDatum(vaultData),
+    cash: Assets.lovelaceOf(vault.assets),
+    paused: decodeParamsPaused(paramsData),
+    orders,
+  };
+}
+
+async function vaultInfo(p: Provider): Promise<{ info: VaultInfo; vault?: VaultOnChain }> {
+  let vault: VaultOnChain;
+  try {
+    vault = await readVault(p);
+  } catch (e) {
+    if (e instanceof NoVault) return { info: { status: "missing", message: e.message } };
+    throw e;
+  }
+  const porcini = await fetchPorciniVault(process.env.PORCINI_URL || "http://127.0.0.1:3000");
+  const live = porcini?.nav ? BigInt(porcini.nav) : undefined;
+  const info: VaultInfo = {
+    status: "ok",
+    nav: (live ?? vault.datum.nav).toString(),
+    navSource: live !== undefined ? "porcini" : "last-settle",
+    navNote: live !== undefined ? null : porcini ? (porcini.problem ?? "Porcini has no NAV.") : "Porcini isn't running.",
+    totalShares: vault.datum.totalShares.toString(),
+    cash: vault.cash.toString(),
+    paused: vault.paused,
+    waitingOrders: vault.orders.length,
+    orderAddress: vault.record.orderAddress,
+  };
+  return { info, vault };
 }
 
 // ── Queries ──────────────────────────────────────────────────────────────────
@@ -209,95 +235,106 @@ function countTokens(assets: Assets.Assets): number {
   return Assets.getUnits(assets).filter((u) => u !== "lovelace").length;
 }
 
+const mine = (vault: VaultOnChain, ctx: WalletContext) =>
+  vault.orders.filter((o) => o.order.owner === KeyHash.toHex(ctx.keyHash));
+
 export async function getSummary(bech32: string, utxoHexes: string[], spent: string[]): Promise<SummaryResponse> {
-  const ctx = await walletContext(bech32, utxoHexes, spent);
+  const p = await getProvider();
+  const ctx = await walletContext(p, bech32, utxoHexes, spent);
   const walletAssets = UTxO.totalAssets(ctx.utxos);
-  const vaults = await Promise.all(
-    VAULTS.map(async (vault) => {
-      const { address } = deriveVault(ctx.address, vault);
-      const utxos = await getUtxosSafe(address);
-      const assets = UTxO.totalAssets(utxos);
-      return {
-        id: vault.id,
-        address: Address.toBech32(address),
-        lovelace: Assets.lovelaceOf(assets).toString(),
-        tokenCount: countTokens(assets),
-        utxoCount: utxos.length,
-      };
-    }),
-  );
+  const { info, vault } = await vaultInfo(p);
+  const orders: UserOrderView[] = vault
+    ? mine(vault, ctx).map(({ utxo, order }) => ({
+        ref: UTxO.toOutRefString(utxo),
+        action: order.action.type === "Deposit" ? "deposit" : "withdraw",
+        amount: (order.action.type === "Deposit" ? order.action.lovelace : order.action.shares).toString(),
+        fee: order.fee.toString(),
+        lovelace: Assets.lovelaceOf(utxo.assets).toString(),
+      }))
+    : [];
   return {
-    provider: provider.name,
+    provider: p.name,
     wallet: {
       lovelace: Assets.lovelaceOf(walletAssets).toString(),
+      shares: (vault ? Assets.getByUnit(walletAssets, vault.record.shareToken) : 0n).toString(),
       tokenCount: countTokens(walletAssets),
       utxoCount: ctx.utxos.length,
     },
-    vaults,
+    vault: info,
+    orders,
   };
 }
 
-// ── Transaction building (unsigned; the browser wallet signs) ────────────────
+// ── Transaction building (unsigned; the wallet signs) ────────────────────────
+// The user's side of spec/vault.md: place an order, or cancel it. The manager's
+// `settle` fills orders later (Porcini decides, `just vault keeper` submits).
 
-function parseLovelace(value: string, label = "Amount"): bigint {
-  if (!/^\d+$/.test(value)) throw new UserError(`${label} must be a whole number of lovelace.`);
+function parseAmount(value: unknown, label: string): bigint {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) throw new UserError(`${label} must be a whole number.`);
   return BigInt(value);
 }
 
+/** The order script, from its reference script at the protocol's desk (published at setup). */
+async function orderScriptRef(p: Provider, record: VaultRecord): Promise<UTxO.UTxO> {
+  const order = Address.fromBech32(record.orderAddress).paymentCredential;
+  const hash = order._tag === "ScriptHash" ? ScriptHash.toHex(order) : "";
+  const ref = (await getUtxosSafe(p, record.feedsAddress)).find(
+    (u) => u.scriptRef !== undefined && ScriptHash.toHex(ScriptHash.fromScript(u.scriptRef)) === hash,
+  );
+  if (!ref) throw new UserError("The order script's reference UTxO isn't on chain. Run `just vault setup` again.");
+  return ref;
+}
+
 export async function buildTx(req: BuildRequest): Promise<BuildResponse> {
-  const ctx = await walletContext(req.address, req.utxos, stringList(req.spent));
+  const p = await getProvider();
+  const ctx = await walletContext(p, req.address, req.utxos, stringList(req.spent));
+  const vault = await readVault(p).catch((e) => {
+    throw e instanceof NoVault ? new UserError(e.message) : e;
+  });
   // Read-only client: provider + the user's address. It can build but never sign.
-  const client = provider.client.withAddress(ctx.bech32);
-  let builder = client.newTx();
+  let builder = p.client.withAddress(ctx.bech32).newTx();
+  const owner = KeyHash.toHex(ctx.keyHash);
+  const orderAt = Address.fromBech32(vault.record.orderAddress);
 
   switch (req.action) {
-    case "send": {
-      const lovelace = parseLovelace(req.lovelace);
-      if (lovelace < MIN_PAYMENT) throw new UserError("Send at least 1 ADA.");
-      builder = builder.payToAddress({
-        address: parseAddress(req.recipient, "recipient address"),
-        assets: Assets.fromLovelace(lovelace),
-      });
-      break;
-    }
-
     case "deposit": {
-      const lovelace = parseLovelace(req.lovelace);
-      if (lovelace < MIN_PAYMENT) throw new UserError("Deposit at least 1 ADA.");
+      if (vault.paused) throw new UserError("The vault is paused: it takes no deposits for now.");
+      const lovelace = parseAmount(req.lovelace, "The amount");
+      if (lovelace < MIN_DEPOSIT) throw new UserError("Deposit at least 1 ADA.");
+      const order: UserOrder = { owner, action: { type: "Deposit", lovelace }, fee: ORDER_FEE, minOut: 1n };
       builder = builder.payToAddress({
-        address: deriveVault(ctx.address, vaultById(req.vaultId)).address,
-        assets: Assets.fromLovelace(lovelace),
+        address: orderAt,
+        assets: Assets.fromLovelace(lovelace + ORDER_FEE + ORDER_ADA),
+        datum: inline(userOrderDatum({ ...order, payout: ctx.address })),
+        autoMinUtxo: true,
       });
       break;
     }
 
     case "withdraw": {
-      const vault = vaultById(req.vaultId);
-      const cellar = deriveVault(ctx.address, vault);
-      const cellarUtxos = await getUtxosSafe(cellar.address);
-      if (cellarUtxos.length === 0) throw new UserError(`You have nothing in ${vault.name} yet.`);
-      const total = UTxO.totalAssets(cellarUtxos);
+      const held = Assets.getByUnit(UTxO.totalAssets(ctx.utxos), vault.record.shareToken);
+      const shares = req.shares === "all" ? held : parseAmount(req.shares, "The number of shares");
+      if (held === 0n) throw new UserError("This wallet holds no shares of the vault.");
+      if (shares <= 0n) throw new UserError("Withdraw at least one share.");
+      if (shares > held) throw new UserError(`This wallet holds ${held} shares.`);
+      const order: UserOrder = { owner, action: { type: "Withdraw", shares }, fee: ORDER_FEE, minOut: 1n };
+      builder = builder.payToAddress({
+        address: orderAt,
+        assets: Assets.fromRecord({ lovelace: ORDER_FEE + ORDER_ADA, [vault.record.shareToken]: shares }),
+        datum: inline(userOrderDatum({ ...order, payout: ctx.address })),
+        autoMinUtxo: true,
+      });
+      break;
+    }
 
-      // Spend every cellar UTxO with the native script, and require the owner's key.
-      // attachScript must come first: collectFrom only skips the redeemer check
-      // for inputs whose script is already known to be native.
+    case "cancel": {
+      const wanted = new Set(stringList(req.refs));
+      const orders = mine(vault, ctx).filter((o) => wanted.size === 0 || wanted.has(UTxO.toOutRefString(o.utxo)));
+      if (orders.length === 0) throw new UserError("That order is no longer waiting: it may have been filled already.");
       builder = builder
-        .attachScript({ script: cellar.script })
-        .collectFrom({ inputs: cellarUtxos })
-        .addSigner({ keyHash: cellar.ownerKeyHash });
-
-      if (req.lovelace !== "all") {
-        const amount = parseLovelace(req.lovelace);
-        if (amount < MIN_PAYMENT) throw new UserError("Withdraw at least 1 ADA.");
-        if (amount > total.lovelace) throw new UserError(`That's more than you have in ${vault.name}.`);
-        const remainder = Assets.subtractLovelace(total, amount);
-        if (remainder.lovelace < MIN_CELLAR_REMAINDER) {
-          throw new UserError("Leave at least 1.5 ADA in the vault, or withdraw everything.");
-        }
-        // What stays behind goes back to the vault; the withdrawn amount comes
-        // back to the wallet as change.
-        builder = builder.payToAddress({ address: cellar.address, assets: remainder });
-      }
+        .readFrom({ referenceInputs: [await orderScriptRef(p, vault.record)] })
+        .collectFrom({ inputs: orders.map((o) => o.utxo), redeemer: CANCEL_REDEEMER, label: "order: Cancel" })
+        .addSigner({ keyHash: ctx.keyHash });
       break;
     }
 
@@ -305,10 +342,7 @@ export async function buildTx(req: BuildRequest): Promise<BuildResponse> {
       throw new UserError("Unknown action.");
   }
 
-  const result = await builder.build({
-    availableUtxos: ctx.utxos,
-    changeAddress: ctx.address,
-  });
+  const result = await builder.build({ availableUtxos: ctx.utxos, changeAddress: ctx.address });
   const tx = await result.toTransaction();
   return { txCbor: Transaction.toCBORHex(tx), fee: tx.body.fee.toString() };
 }
@@ -320,7 +354,8 @@ export async function submitTx(signedTxCbor: string): Promise<string> {
   } catch {
     throw new UserError("The signed transaction could not be decoded.");
   }
-  const hash = await provider.client.submitTx(tx);
+  const p = await getProvider();
+  const hash = await p.client.submitTx(tx);
   return TransactionHash.toHex(hash);
 }
 
@@ -355,7 +390,7 @@ function fullErrorText(e: unknown): string {
 const KNOWN_FAILURES: Array<[RegExp, string]> = [
   [
     /insufficient lovelace|coin selection failed/i,
-    "Not enough ADA in your wallet to cover this amount plus the network fee.",
+    "Not enough ADA in your wallet to cover this amount, the order's 3 ADA and the network fee.",
   ],
   [
     /BadInputsUTxO|ValueNotConservedUTxO|All inputs are spent/,
@@ -363,9 +398,10 @@ const KNOWN_FAILURES: Array<[RegExp, string]> = [
   ],
   [
     /MissingVKeyWitnesses|ScriptWitnessNotValidating|MissingScriptWitnesses/,
-    "The transaction is missing a required signature. If you're withdrawing, make sure the connected wallet is the one that made the deposit.",
+    "The transaction is missing a required signature. To cancel an order, connect the wallet that placed it.",
   ],
   [/OutsideValidityInterval/, "The transaction expired before it reached the chain. Please try again."],
+  [/ECONNREFUSED|fetch failed/i, "Can't reach the chain. Is the devnet running (`just -f devnet/Justfile dev`)?"],
 ];
 
 /** Route-handler helper: run fn, return JSON, map failures to a 4xx/5xx with a message. */
@@ -375,7 +411,7 @@ export async function respond<T>(fn: () => Promise<T>): Promise<Response> {
   } catch (e) {
     if (e instanceof UserError) return Response.json({ error: e.message }, { status: 400 });
     const text = fullErrorText(e);
-    console.error("[chanterelle]", text);
+    console.error("[fungi-fi]", text);
     const known = KNOWN_FAILURES.find(([pattern]) => pattern.test(text));
     if (known) return Response.json({ error: known[1] }, { status: 400 });
     // Unknown failure: show the node's own reason rather than just "submitTx failed".

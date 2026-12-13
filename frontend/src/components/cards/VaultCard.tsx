@@ -4,9 +4,9 @@ import { Maximize2, Vault as VaultIcon } from "lucide-react";
 
 import type { Vault } from "@/lib/vaults";
 import { FloatingCard } from "@/components/ui/FloatingCard";
-import { DepositPanel, RiskBadge, VaultActions, VaultStats } from "@/components/vault/parts";
+import { PendingOrders, PositionPanel, VaultActions, VaultNotes, VaultStats } from "@/components/vault/parts";
 
-/** Compact vault card: terms, the user's deposit, and deposit/withdraw. Click it to expand. */
+/** Compact vault card: its figures, the user's position, deposit/withdraw and waiting orders. Click to expand. */
 export function VaultCard({ vault, index, onExpand }: { vault: Vault; index: number; onExpand: () => void }) {
   return (
     <FloatingCard
@@ -17,7 +17,7 @@ export function VaultCard({ vault, index, onExpand }: { vault: Vault; index: num
       onActivate={onExpand}
       action={
         <div className="flex shrink-0 items-center gap-1.5">
-          <RiskBadge risk={vault.risk} />
+          <AuditBadge />
           <button
             onClick={onExpand}
             className="rounded-xl p-2 text-brand-700 transition hover:bg-brand-100"
@@ -31,10 +31,21 @@ export function VaultCard({ vault, index, onExpand }: { vault: Vault; index: num
     >
       <div className="space-y-5">
         <p className="text-sm text-bark-light">{vault.blurb}</p>
-        <VaultStats vault={vault} />
-        <DepositPanel vault={vault} />
-        <VaultActions vault={vault} />
+        <VaultStats />
+        <VaultNotes />
+        <PositionPanel />
+        <VaultActions />
+        <PendingOrders />
       </div>
     </FloatingCard>
+  );
+}
+
+/** spec/vault.md: not audited, not ready for mainnet. */
+export function AuditBadge() {
+  return (
+    <span className="shrink-0 rounded-full border border-amanita/30 bg-amanita/10 px-2.5 py-1 text-[11px] font-bold text-amanita">
+      Not audited
+    </span>
   );
 }

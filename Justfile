@@ -48,25 +48,36 @@ test-porcini:
     @echo '{{BOLD + CYAN}}▶ porcini · testing{{NORMAL}}'
     @just -f porcini/Justfile test
 
+# --- Frontend (Next.js) ---
+# Run the dev server (long-running) on http://localhost:3001: `just -f frontend/Justfile dev`.
+build-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · building · Next.js{{NORMAL}}'
+    @just -f frontend/Justfile build
+
+test-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · typechecking and linting{{NORMAL}}'
+    @just -f frontend/Justfile test
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain build-porcini build-infra
+build: build-on-chain build-off-chain build-porcini build-frontend build-infra
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-porcini test-infra test-integration
+test: build-on-chain test-on-chain test-off-chain test-porcini test-frontend test-infra test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
     just -f porcini/Justfile clean
+    just -f frontend/Justfile clean
     just -f infra/Justfile clean
     just -f devnet/Justfile clean
     rm -f blueprint/plutus.json

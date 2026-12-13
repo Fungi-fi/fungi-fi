@@ -2,11 +2,13 @@
 
 import { Address, Client, Transaction, TransactionHash, TransactionWitnessSet } from "@evolution-sdk/evolution";
 
-import { CHAIN } from "./network";
+import { PUBLIC_CHAINS } from "./network";
 import type {
   ApiError,
   BuildRequest,
   BuildResponse,
+  ConfigResponse,
+  DevWalletRequest,
   SubmitResponse,
   SummaryResponse,
   TxParams,
@@ -28,6 +30,9 @@ declare global {
     cardano?: Record<string, Cip30Entry | undefined>;
   }
 }
+
+/** The picker's key for the server's devnet wallet. No extension uses it. */
+export const DEV_WALLET_KEY = "fungi-fi:devnet";
 
 export interface InstalledWallet {
   key: string;
@@ -51,6 +56,7 @@ export function detectWallets(): InstalledWallet[] {
 }
 
 export async function isWalletEnabled(key: string): Promise<boolean> {
+  if (key === DEV_WALLET_KEY) return true;
   try {
     return (await window.cardano?.[key]?.isEnabled?.()) ?? false;
   } catch {
@@ -58,15 +64,30 @@ export async function isWalletEnabled(key: string): Promise<boolean> {
   }
 }
 
+/**
+ * A connected wallet, whichever kind: a CIP-30 extension that signs in the browser, or
+ * the devnet's wallet that the server signs with.
+ */
 export interface ConnectedWallet {
   key: string;
-  api: Cip30Api;
-  /** Evolution SDK client wrapping the CIP-30 API: address + signing only. */
-  client: ReturnType<ReturnType<typeof Client.make>["withCip30"]>;
   address: string;
+  /** CIP-30 `getUtxos()`: CBOR hex. Empty for the dev wallet: the server reads the chain. */
+  utxos: () => Promise<string[]>;
+  /** Sign an unsigned transaction; returns the witness set as CBOR hex. */
+  sign: (txCbor: string) => Promise<string>;
 }
 
-export async function connectWallet(key: string): Promise<ConnectedWallet> {
+export async function fetchConfig(): Promise<ConfigResponse> {
+  const res = await fetch("/api/config", { cache: "no-store" });
+  if (!res.ok) throw new Error(`The server didn't say which network it's on (${res.status}).`);
+  return (await res.json()) as ConfigResponse;
+}
+
+export async function connectWallet(key: string, config: ConfigResponse): Promise<ConnectedWallet> {
+  if (key === DEV_WALLET_KEY) return connectDevWallet();
+  if (config.network === "devnet") {
+    throw new Error("Browser wallets can't reach the local devnet. Use the Devnet wallet.");
+  }
   const entry = window.cardano?.[key];
   if (!entry) throw new Error("That wallet isn't installed in this browser.");
   let api: Cip30Api;
@@ -75,10 +96,43 @@ export async function connectWallet(key: string): Promise<ConnectedWallet> {
   } catch (e) {
     throw new Error(cip30Message(e, "The wallet declined the connection."));
   }
-  const client = Client.make(CHAIN).withCip30(api);
+  const client = Client.make(PUBLIC_CHAINS[config.network]).withCip30(api);
   // address() also checks that the wallet is on the configured network.
   const address = Address.toBech32(await client.address());
-  return { key, api, client, address };
+  return {
+    key,
+    address,
+    utxos: async () => {
+      try {
+        return [...((await api.getUtxos()) ?? [])];
+      } catch {
+        return [];
+      }
+    },
+    sign: async (txCbor) => {
+      try {
+        return TransactionWitnessSet.toCBORHex(await client.signTx(txCbor));
+      } catch (e) {
+        throw new Error(cip30Message(e, "The wallet didn't sign the transaction."));
+      }
+    },
+  };
+}
+
+async function connectDevWallet(): Promise<ConnectedWallet> {
+  const dev = (body: DevWalletRequest) => post<Record<string, unknown>>("/api/dev-wallet", body);
+  const { address } = (await dev({ op: "info" })) as { address: string };
+  return {
+    key: DEV_WALLET_KEY,
+    address,
+    utxos: async () => [],
+    sign: async (txCbor) => ((await dev({ op: "sign", txCbor })) as { witnessSetCbor: string }).witnessSetCbor,
+  };
+}
+
+/** Ask the devnet's faucet for Ada, for the dev wallet. */
+export async function topUpDevWallet(ada: number): Promise<void> {
+  await post("/api/dev-wallet", { op: "topup", ada } satisfies DevWalletRequest);
 }
 
 async function post<T>(url: string, body: unknown): Promise<T> {
@@ -92,14 +146,6 @@ async function post<T>(url: string, body: unknown): Promise<T> {
     throw new Error((data as ApiError).error ?? `Request failed (${res.status})`);
   }
   return data as T;
-}
-
-async function walletUtxos(api: Cip30Api): Promise<string[]> {
-  try {
-    return [...((await api.getUtxos()) ?? [])];
-  } catch {
-    return [];
-  }
 }
 
 /**
@@ -127,7 +173,7 @@ function spentRefs(): string[] {
 export async function fetchSummary(wallet: ConnectedWallet): Promise<SummaryResponse> {
   return post<SummaryResponse>("/api/wallet", {
     address: wallet.address,
-    utxos: await walletUtxos(wallet.api),
+    utxos: await wallet.utxos(),
     spent: spentRefs(),
   });
 }
@@ -144,19 +190,13 @@ export async function runTransaction(
   const request = {
     ...params,
     address: wallet.address,
-    utxos: await walletUtxos(wallet.api),
+    utxos: await wallet.utxos(),
     spent: spentRefs(),
   } as BuildRequest;
   const { txCbor, fee } = await post<BuildResponse>("/api/tx/build", request);
 
   onStage("signing");
-  let witnessHex: string;
-  try {
-    const witnessSet = await wallet.client.signTx(txCbor);
-    witnessHex = TransactionWitnessSet.toCBORHex(witnessSet);
-  } catch (e) {
-    throw new Error(cip30Message(e, "The wallet didn't sign the transaction."));
-  }
+  const witnessHex = await wallet.sign(txCbor);
   const signedTxCbor = Transaction.addVKeyWitnessesHex(txCbor, witnessHex);
 
   onStage("submitting");

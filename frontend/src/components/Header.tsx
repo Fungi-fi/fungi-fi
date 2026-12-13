@@ -1,10 +1,10 @@
 "use client";
 
-import { ExternalLink, LogOut, RefreshCw, Wallet } from "lucide-react";
+import { Droplets, ExternalLink, LogOut, RefreshCw, Wallet } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useRef } from "react";
 
-import { explorerAddress, NETWORK, NETWORK_LABEL } from "@/lib/cardano/network";
+import { DEV_WALLET_KEY } from "@/lib/cardano/browser";
 import { formatAda, shorten } from "@/lib/cardano/format";
 import { useWallet } from "@/components/wallet/WalletProvider";
 
@@ -22,7 +22,10 @@ export function Header() {
     connect,
     disconnect,
     refresh,
+    config,
+    topUp,
   } = useWallet();
+  const label = config?.label ?? "…";
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Close the menu on outside click or Escape.
@@ -53,19 +56,19 @@ export function Header() {
           className="-ml-2 h-12 w-auto shrink-0 sm:h-16"
         />
         <p className="hidden border-l border-cream/20 pl-3 text-xs font-semibold text-brand-200/80 md:block">
-          Cardano vaults
+          Yield Aggregator
         </p>
       </div>
 
       <div className="flex items-center gap-2">
         <span
           className={`hidden rounded-full border px-3 py-1.5 text-xs font-bold sm:inline-block ${
-            NETWORK === "mainnet"
+            config?.network === "mainnet"
               ? "border-amanita/50 bg-amanita/15 text-[#ffb4a6]"
               : "border-aqua-500/30 bg-aqua-500/15 text-aqua-200"
           }`}
         >
-          {NETWORK_LABEL[NETWORK]}
+          {label}
         </span>
 
         <div className="relative" ref={menuRef}>
@@ -93,23 +96,33 @@ export function Header() {
                   <div>
                     <p className="font-display text-lg font-semibold">{walletName}</p>
                     <p className="flex items-center gap-1.5 text-xs font-bold text-aqua-800">
-                      <span className="size-2 rounded-full bg-aqua-600" /> Connected · {NETWORK_LABEL[NETWORK]}
+                      <span className="size-2 rounded-full bg-aqua-600" /> Connected · {label}
                     </p>
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-2xl bg-parchment/70 px-3 py-2">
                     <span className="font-mono text-xs" title={wallet.address}>
                       {shorten(wallet.address, 14, 6)}
                     </span>
-                    <a
-                      href={explorerAddress(wallet.address)}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-brand-700"
-                      aria-label="View address on explorer"
-                    >
-                      <ExternalLink className="size-3.5" />
-                    </a>
+                    {config?.explorer && (
+                      <a
+                        href={`${config.explorer}/address/${wallet.address}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-brand-700"
+                        aria-label="View address on explorer"
+                      >
+                        <ExternalLink className="size-3.5" />
+                      </a>
+                    )}
                   </div>
+                  {wallet.key === DEV_WALLET_KEY && (
+                    <button
+                      onClick={() => void topUp(1_000)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-aqua-500/15 py-2 text-sm font-bold text-aqua-800 hover:bg-aqua-500/25"
+                    >
+                      <Droplets className="size-3.5" /> Get 1,000 ADA from the devnet faucet
+                    </button>
+                  )}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       onClick={() => void refresh()}
@@ -152,6 +165,12 @@ export function Header() {
                     </button>
                   ))}
                 </div>
+              ) : config?.network === "devnet" ? (
+                <p className="p-2 text-sm font-semibold text-bark-light">
+                  Browser wallets can&apos;t reach the local devnet, and the server has no devnet wallet. Set{" "}
+                  <code>MNEMONIC</code> in <code>off-chain/.env.local</code> (or <code>DEV_MNEMONIC</code> in{" "}
+                  <code>frontend/.env.local</code>), then reload.
+                </p>
               ) : (
                 <p className="p-2 text-sm font-semibold text-bark-light">
                   No Cardano wallet found. Install{" "}
@@ -162,7 +181,7 @@ export function Header() {
                   <a className="text-brand-700 underline" href="https://eternl.io" target="_blank" rel="noreferrer">
                     Eternl
                   </a>
-                  , switch it to {NETWORK_LABEL[NETWORK]}, then reload.
+                  , switch it to {label}, then reload.
                 </p>
               )}
             </div>

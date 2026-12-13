@@ -1,0 +1,33 @@
+# Frontend component: the FungiFi web app (Next.js + Evolution SDK)
+# Part of fungi-fi
+#
+# Users deposit into and withdraw from the vault by placing orders, and cancel them
+# (spec/vault.md). It reads the shared ../.env (INDEXER_URL, YACI_ADMIN_URL) on every
+# request, and the vault.json that `just -f off-chain/Justfile vault setup` writes; it
+# imports no code from the other components. Porcini (PORCINI_URL) is optional: it
+# gives the vault's live value.
+
+# Install dependencies only when needed (node_modules missing, or package.json
+# changed since the last install). Same pattern as off-chain/Justfile.
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+# Production build (also typechecks).
+build: _install
+    @npm run --silent build
+
+# No unit tests yet: typecheck and lint.
+test: _install
+    @npm run --silent typecheck
+    @npm run --silent lint
+
+# The dev server on http://localhost:3001 (Porcini has 3000). Long-running: Ctrl-C to stop.
+dev: _install
+    npm run --silent dev
+
+# Serve the production build on http://localhost:3001.
+start: build
+    npm run --silent start
+
+clean:
+    @rm -rf node_modules .next next-env.d.ts

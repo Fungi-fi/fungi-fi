@@ -6,7 +6,7 @@ import { VAULTS } from "@/lib/vaults";
 import { VaultCard } from "./VaultCard";
 import { VaultDetail } from "./VaultDetail";
 
-/** The three vault cards, or one of them expanded to fill the screen. */
+/** The vault cards (one, for now), or one of them expanded to fill the screen. */
 export function VaultGrid() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const expanded = VAULTS.find((v) => v.id === expandedId);

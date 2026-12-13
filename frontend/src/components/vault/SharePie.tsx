@@ -31,19 +31,21 @@ function slice(from: number, to: number): string {
 type Part = "you" | "rest";
 
 /**
- * Pie of the vault's TVL: the user's deposit (accent) against the rest of the
+ * Pie of the vault's shares: the user's (accent) against the rest of the
  * vault (lighter step of the same hue). Drawn at true scale; a slice too thin
  * to see gets a labelled callout instead of being enlarged.
  */
 export function SharePie({ vault }: { vault: Vault }) {
-  const { connected, loaded, depositedL, tvlL } = useVaultPosition(vault);
+  const { connected, loaded, valueL: depositedL, navL: tvlL, shares, totalShares } = useVaultPosition();
   const [hover, setHover] = useState<Part | null>(null);
-  const theme = VAULT_THEME[vault.id] ?? VAULT_THEME.chanterelle;
+  const theme = VAULT_THEME;
+  const tvlAda = lovelaceToAda(tvlL);
 
   const youAda = lovelaceToAda(depositedL);
-  const restAda = Math.max(0, vault.tvlAda - youAda);
-  const degrees = vault.tvlAda > 0 ? Math.min(360, (youAda / vault.tvlAda) * 360) : 0;
-  const share = formatShare(depositedL, tvlL);
+  const restAda = Math.max(0, tvlAda - youAda);
+  // Shares are what the user owns; their value only follows from them.
+  const degrees = totalShares > 0n ? Math.min(360, (Number(shares) / Number(totalShares)) * 360) : 0;
+  const share = formatShare(shares, totalShares);
   const hasSlice = connected && loaded && degrees > 0;
   const tiny = hasSlice && degrees < VISIBLE_DEGREES;
 
@@ -52,7 +54,7 @@ export function SharePie({ vault }: { vault: Vault }) {
   const [lx2, ly2] = point(degrees / 2 + 14, R + 26);
 
   const tooltip: Record<Part, string> = {
-    you: `Your deposit: ${formatAda(depositedL)} ₳ (${share})`,
+    you: `Your position: ≈ ${formatAda(depositedL)} ₳ (${share})`,
     rest: `Rest of the vault: ${Math.round(restAda).toLocaleString("en-US")} ₳`,
   };
 
@@ -64,8 +66,8 @@ export function SharePie({ vault }: { vault: Vault }) {
         role="img"
         aria-label={
           hasSlice
-            ? `Your share of ${vault.name}: ${share} (${formatAda(depositedL)} of ${vault.tvlAda.toLocaleString("en-US")} ADA)`
-            : `${vault.name} total value locked: ${vault.tvlAda.toLocaleString("en-US")} ADA`
+            ? `Your share of ${vault.name}: ${share} (≈ ${formatAda(depositedL)} of ${formatAda(tvlL)} ADA)`
+            : `${vault.name} value: ${formatAda(tvlL)} ADA`
         }
       >
         {/* Rest of the vault */}
@@ -128,15 +130,15 @@ export function SharePie({ vault }: { vault: Vault }) {
 }
 
 /** Legend rows for the pie: swatch carries identity, text stays in text colors. */
-export function SharePieLegend({ vault }: { vault: Vault }) {
-  const { connected, loaded, depositedL } = useVaultPosition(vault);
-  const theme = VAULT_THEME[vault.id] ?? VAULT_THEME.chanterelle;
-  const restAda = Math.max(0, vault.tvlAda - lovelaceToAda(depositedL));
+export function SharePieLegend() {
+  const { connected, loaded, valueL: depositedL, navL } = useVaultPosition();
+  const theme = VAULT_THEME;
+  const restAda = Math.max(0, lovelaceToAda(navL) - lovelaceToAda(depositedL));
   const rows = [
     {
       color: theme.accent,
-      label: "Your deposit",
-      value: connected ? (loaded ? `${formatAda(depositedL)} ₳` : "…") : "—",
+      label: "Your position",
+      value: connected ? (loaded ? `≈ ${formatAda(depositedL)} ₳` : "…") : "—",
     },
     { color: theme.rest, label: "Rest of the vault", value: `${Math.round(restAda).toLocaleString("en-US")} ₳` },
   ];
