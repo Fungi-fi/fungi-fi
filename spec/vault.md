@@ -133,7 +133,7 @@ reference inputs. Every action needs a validity range of at most `max_range_widt
 | **Settle** | vault, orders, `manager_at` | params; pool and oracle for each asset held | one payout per order, in the order of the inputs; vault | shares | `settle`, `vault`, `order` |
 | **Rebalance: send** | vault, `manager_at` | params; pool and oracle for each order | the DEX orders first; vault | | `rebalance`, `vault` |
 | **Batch** | Minswap's | | to the vault's address, no datum | | Minswap's |
-| **Rebalance: collect** | vault, all the returns, `manager_at` | params | vault; treasury if there's a fee | | `rebalance`, `vault` |
+| **Rebalance: collect** | vault, all the returns, `manager_at` | params; to pay the fee, pool and oracle for each asset held | vault; treasury if there's a fee | | `rebalance`, `vault` |
 | **Cancel DEX orders** | the DEX orders, `manager_at` | params; vault if it's not the manager | one refund per order to the vault's address, no datum | | `dex_owner`, Minswap's order script |
 | **Exit** | vault, the shares | params | vault; the rest to anyone | burns shares | `exit`, `vault` |
 
@@ -141,6 +141,25 @@ Collecting and sending can be the same transaction.
 
 **Creating it in one transaction** means that the state tokens are never in a wallet, and
 that who looks at that transaction sees all that was minted and where it went.
+
+**The performance fee** is a part of what was really earned, paid when liquidity turns
+back into Ada. When collecting:
+
+```
+received = Ada that came back − Ada that was sent
+total    = received + everything else in the vault, at today's prices
+earned   = total − cost                       (nothing if negative)
+fee      = perf_fee · earned · received / total
+```
+
+Once everything is sold, `total` is `received`: no price matters. What the vault was worth
+at the latest `settle` never does. Losses stay in `cost`, so they're recovered before
+there is a fee again. Ada that someone gives to the vault counts as earned.
+
+Paying needs the value of everything that is held (`valuations` in the redeemer). Without
+it, no fee is paid, and what was earned stays in `cost` for a later sale. `settle` keeps it
+aside, so users' shares have the same price either way. This is what lets anyone recover
+the orders when there is no manager, and no oracle.
 
 **The first vault datum.** `settle` divides by the NAV and the number of shares, so
 neither can start at 0. Lock some Ada that is never withdrawn, and set `total_shares` and
@@ -165,6 +184,7 @@ the limits of a transaction is that of memory, always the higher one.
 | Rebalance: send one order | 0.45 | 8% |
 | Minswap's batch (the batcher pays) | 0.65 to 0.68 | 10 to 13% |
 | Rebalance: collect | 0.40 to 0.42 | 5 to 6% |
+| Rebalance: collect and pay the fee, 2 assets held | 0.48 | 10% |
 | Cancel a DEX order | 0.35 | 5% |
 | Settle, no order / one order | 0.31 / 0.35 to 0.38 | 3% / 5 to 7% |
 | Setup, all 5 transactions | 1.99, and deposits | 0% |
@@ -210,8 +230,13 @@ just vault exit all
   price of the pools. A price is good for 60 minutes, and 2% away from the pool's.
 - `vault/config.ts` has the rest of the params. `escape_timeout` is 15 minutes.
 - `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from.
-  After a reset of the devnet, or a new build of the contracts, `setup` makes a new
-  vault. A new build leaves the old one behind, with what it holds.
+  After a reset of the devnet, `setup` makes a new vault.
+- **After a new build of the contracts**, `setup` upgrades the vault: it publishes and
+  registers the scripts that changed, and the admin puts them in `params.actions` and
+  `dex_owner`. The vault keeps its address, shares and funds. If `params`, `vault` or
+  `one_shot_token` itself changed, they can't be upgraded: `setup` makes a new vault, and
+  leaves the old one behind with what it holds. A new `settle` also changes the address of
+  users' orders, so those that are waiting must be filled or cancelled before the build.
 - Other trades change the pool between building and submitting. If a transaction is
   refused for an input that is gone, run the command again, or stop `minswap-simulate`.
 
@@ -231,7 +256,8 @@ or the order of redeemers: only a real node does.
 - A DEX order costs at most `max_dex_fee` and `max_slippage`, measured with the oracle.
 - `settle` can't run while a DEX order is in flight. All of them are collected at once.
 - Shares are minted and burned at the NAV of the same transaction.
-- The performance fee is only paid on earnings, when liquidity turns back into Ada.
+- The performance fee is only paid on earnings, when liquidity turns back into Ada, and
+  they are measured then. Collecting never depends on a price.
 
 ## Changes from the original
 
@@ -239,6 +265,7 @@ or the order of redeemers: only a real node does.
 |---|---|
 | `dex.ak` reads Minswap V2 (`DexA` → `MinswapV2`) | the original was a placeholder |
 | `StepZapOut` | [see above](#zapping-out-or-removing-and-swapping) |
+| The performance fee is on what is earned at the time of the sale | it was on the value at the latest `settle`, so it could be paid on a gain that was gone |
 | `rebalance` compares the order's `lp_asset` to the pool's | orders for all pools have the same address |
 | Orders can't ask for a datum | `rebalance` ignored it, and the manager could have locked funds forever |
 | The tip for expired orders counts as a fee | a high tip would leave the order pending forever |
@@ -253,7 +280,12 @@ or the order of redeemers: only a real node does.
 - A malicious manager can slowly drain the vault, `max_dex_fee` and `max_slippage` at a
   time: the number of orders isn't limited.
 - Removing a pool that the vault still holds blocks `settle`. Remove its liquidity first.
-- **Nothing here has run on a chain yet**, not even the devnet. The checks are `aiken check`,
-  and the [emulator](#tests-without-a-devnet).
+- **Only run on the devnet.** On 2026-12-13, these passed there, with costs
+  close to the [emulator's](#costs): setup, `just vault flow`, two pools at once, a change
+  of the params, a user cancelling their own order, and recovery by a user without the
+  manager, then `exit` for exactly their part (20% of the shares, 20% of each asset).
+  Then `rebalance` got its new performance fee, and the vault was upgraded in place. It
+  paid 0.478787 Ada on 5.16 Ada of earnings after a real rise of the price, and nothing
+  on a sale with a loss.
 - On the devnet one key is the manager, the admin, the treasury and the oracle. With real
   money they must be separate, and the admin a multisig.
