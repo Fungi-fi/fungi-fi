@@ -89,7 +89,7 @@ import {
   type PoolView,
   type Value,
 } from "./liquidity.js";
-import { factoryCovers, isAda, MAX_INT64, type PoolPlan } from "./pool.js";
+import { factoryCovers, isAda, lpAssetName, MAX_INT64, type PoolPlan } from "./pool.js";
 import {
   addValues,
   datumHashHex,
@@ -697,6 +697,8 @@ export async function findPool(
     if (Assets.getByUnit(u.assets, msp.policyId + msp.tokenName) !== 1n) continue;
     if (u.datumOption?._tag !== "InlineDatum") continue;
     const datum = decodePoolDatum(u.datumOption.data);
+    // LP tokens can be traded like any other: a pool that has them as an asset isn't theirs
+    if (lpAssetName(datum.assetA, datum.assetB) !== lpName) continue;
     pools.push({ utxo: u, view: viewPool(datum, fromAssets(u.assets), lpAsset, msp) });
   }
   if (pools.length > 1) throw new Error(`${pools.length} pool UTxOs hold LP ${lpName}: expected one`);

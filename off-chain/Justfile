@@ -138,6 +138,7 @@ minswap-script-wallet *args: _install
 #   just vault send zap-in TKN0 200 [zap-out TKN1 all …] [--slippage 1] [--killable]
 #   just vault deposit 100 | withdraw <shares|all> | cancel-order | exit <shares|all>   [--account N]
 #   just vault params [--paused true|false] [--escape-minutes N]
+#   just vault add-pools TKN2 [TKN3 …]      (list more Ada pools of Minswap; stop the keeper meanwhile)
 #   just vault keeper [--porcini URL] [--every 15] [--yes]   (do what Porcini decides, asking before each transaction;
 #                       --yes: without asking, on the devnet and preprod)
 #   just vault scenario [deposit] [invest] [withdraw] [runaway] [return] [--trend up|down] [--timeout 20]

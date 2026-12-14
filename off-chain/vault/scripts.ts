@@ -21,7 +21,7 @@ export const TOKEN_NAMES = {
   manager: textHex("MANAGER"),
 } as const;
 
-/** The NFT of the price feed for the pool at `index` (devnet only: fungi-fi publishes these). */
+/** The name of the NFT of the price feed for the pool at `index` (fungi-fi publishes these). */
 export const oracleFeedName = (index: number) => textHex(`ORACLE${index}`);
 
 /** An output reference as Plutus V3 encodes it: the transaction id is plain bytes. */
@@ -38,12 +38,17 @@ function script(bp: Blueprint, title: string, params: Data.Data[]): PlutusV3.Plu
 
 export const scriptHash = (s: PlutusV3.PlutusV3) => ScriptHash.toHex(ScriptHash.fromScript(s));
 
-/** `seed` is "<txHash>#<index>". */
-export function deriveVault(bp: Blueprint, seed: string, networkId: number) {
+/** The policy that can only mint in the transaction that spends `seed`, "<txHash>#<index>". */
+function oneShotPolicy(bp: Blueprint, seed: string) {
   const m = /^([0-9a-f]{64})#(\d+)$/.exec(seed);
   if (!m) throw new Error(`bad seed "${seed}": use <txHash>#<index>`);
   const oneShot = script(bp, "one_shot_token.one_shot_token.mint", [outRefV3(m[1]!, Number(m[2]))]);
-  const policyId = scriptHash(oneShot);
+  return { oneShot, policyId: scriptHash(oneShot) };
+}
+
+/** `seed` is "<txHash>#<index>". */
+export function deriveVault(bp: Blueprint, seed: string, networkId: number) {
+  const { oneShot, policyId } = oneShotPolicy(bp, seed);
   const token = (tokenName: string): Asset => ({ policyId, tokenName });
   const tokens = {
     params: token(TOKEN_NAMES.params),
@@ -76,6 +81,15 @@ export function deriveVault(bp: Blueprint, seed: string, networkId: number) {
     oneShot,
     tokens,
     oracleFeed: (index: number) => token(oracleFeedName(index)),
+    /**
+     * Price feeds for pools that are added later. The vault's own policy can't mint again,
+     * so they get another one, from a UTxO that the same transaction spends. The params
+     * name each feed in full, so the scripts don't mind.
+     */
+    laterFeeds(from: string) {
+      const later = oneShotPolicy(bp, from);
+      return { oneShot: later.oneShot, oracleFeed: (index: number): Asset => ({ policyId: later.policyId, tokenName: oracleFeedName(index) }) };
+    },
     scripts,
     hashes,
     /** The vault's shares: its own policy, with an empty name. */

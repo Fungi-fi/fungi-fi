@@ -14,6 +14,7 @@
 //   buildSettleTx         value the vault, and fill users' orders
 //   buildExitTx           burn shares for their part of everything, once the manager is gone
 //   buildUpdateParamsTx   the admin changes the params
+//   buildAddPoolsTx       the admin lists more pools, each with a new price feed
 //
 // The vault's scripts find everything by its position among the sorted inputs. So every
 // input is chosen here, including the wallet's one for the fee, and `buildExact` refuses
@@ -875,6 +876,48 @@ export async function buildUpdateParamsTx(ctx: VaultCtx, admin: UTxO.UTxO, next:
     .collectFrom({ inputs: [utxo], redeemer: UNIT, label: "params" })
     .collectFrom({ inputs: [admin] })
     .payToAddress({ address: utxo.address, assets: utxo.assets, datum: inline(paramsDatum(next)), autoMinUtxo: true });
+  return giveBack(tx, admin).build();
+}
+
+/**
+ * The admin lists more pools, after those that are there: the vault's datum, its orders and
+ * Porcini know a pool by its position. The same transaction mints their price feeds and
+ * publishes the first prices, so no pool is ever listed without one.
+ *
+ * `listed` makes a pool's entry in the params, given its feed.
+ */
+export async function buildAddPoolsTx(
+  ctx: VaultCtx,
+  admin: UTxO.UTxO,
+  added: readonly { price: Rational; listed: (oracleFeed: Asset) => ParamsDatum["pools"][number] }[],
+) {
+  if (added.length === 0) throw new Error("there is no pool to add");
+  const { utxo, datum } = ctx.state.params;
+  const seed = await feeInput(ctx.wallet);
+  const { oneShot, oracleFeed } = ctx.scripts.laterFeeds(refOf(seed));
+  const desk = deskAddress(await ctx.wallet.address());
+  const feeds = added.map((_, i) => oracleFeed(datum.pools.length + i));
+  const next: ParamsDatum = { ...datum, pools: [...datum.pools, ...added.map((p, i) => p.listed(feeds[i]!))] };
+  let tx = ctx.wallet
+    .newTx()
+    .readFrom({ referenceInputs: [ctx.refs.params] })
+    .collectFrom({ inputs: [utxo], redeemer: UNIT, label: "params" })
+    .collectFrom({ inputs: [admin, seed] })
+    .attachScript({ script: oneShot })
+    .mintAssets({
+      assets: feeds.reduce((a, t) => Assets.addByHex(a, t.policyId, t.tokenName, 1n), Assets.fromLovelace(0n)),
+      redeemer: UNIT,
+      label: "one_shot_token",
+    })
+    .payToAddress({ address: utxo.address, assets: utxo.assets, datum: inline(paramsDatum(next)), autoMinUtxo: true });
+  for (const [i, feed] of feeds.entries()) {
+    tx = tx.payToAddress({
+      address: desk,
+      assets: toAssets({ lovelace: TOKEN_ADA, [unitOf(feed)]: 1n }),
+      datum: inline(oracleDatum({ price: added[i]!.price, timestamp: ctx.clock })),
+      autoMinUtxo: true,
+    });
+  }
   return giveBack(tx, admin).build();
 }
 

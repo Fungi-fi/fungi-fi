@@ -64,7 +64,7 @@ What `setup` starts a vault with (`off-chain/vault/config.ts`). The admin can ch
 | Param | Value | Limits |
 |---|--:|---|
 | `perf_fee` | 10% | the part of the [earnings](#transactions) that goes to `treasury` |
-| `pools` | chosen at setup, 10 at most | the pools that the vault can use, each with its price feed |
+| `pools` | chosen at setup, and [added later](#adding-pools), 10 at most | the pools that the vault can use, each with its price feed |
 | `max_weight` of a pool | 50% of the NAV | adding liquidity to it |
 | `min_buffer` | 10% of the NAV | the Ada that must be left after adding liquidity |
 | `max_slippage` | 1% | each DEX order's minimum |
@@ -77,6 +77,24 @@ What `setup` starts a vault with (`off-chain/vault/config.ts`). The admin can ch
 
 The limits that depend on the NAV use that of the latest `settle`. Porcini's own limits are
 [stricter](porcini.md#investing): 30% of the vault in a pool, for example.
+
+### Adding pools
+
+`just vault add-pools <token> …` lists more of Minswap's Ada pools, with the same `max_weight`
+as the others. The vault keeps its address, shares and funds.
+
+- **One transaction** mints a price feed for each new pool, publishes its spot price as the
+  first one, and changes the params. So no pool is ever listed without a price.
+- **The feeds have another policy** than those of the setup, whose `one_shot_token` can't mint
+  again. It's the same script, for a UTxO that this transaction spends. The params name each
+  feed in full, so the contracts and Porcini don't mind.
+- **New pools come last.** Orders in flight and Porcini know a pool by its position, so those
+  that are there keep theirs.
+- It's refused for a pool that is listed already, that Minswap doesn't have, or over 10 pools.
+- Stop the keeper meanwhile: both pay from the manager's wallet, and one of them could fail.
+
+Nothing is invested by this. Porcini decides that, by the yield and the depth of the pools
+([Eligibility](porcini.md#eligibility-and-ranking-rankpools)).
 
 ### Users' orders
 
@@ -162,6 +180,7 @@ reference inputs. Every action needs a validity range of at most `max_range_widt
 | **Setup: reference scripts** (3) | | | the 7 scripts | | |
 | **Setup: register** | | | | | registers the 4 withdrawal scripts |
 | **Update params** | params, `admin_at` | | params | | `params` |
+| **Add pools** | params, `admin_at`, a UTxO of the admin's wallet | | params; a price feed for each pool | the price feeds | `params`, `one_shot_token` |
 | **Place order** | the user's | | order | | |
 | **Cancel order** | order, signed by `owner` | | any | | `order` |
 | **Settle** | vault, orders, `manager_at` | params; pool and oracle for each asset held | one payout per order, in the order of the inputs; vault | shares | `settle`, `vault`, `order` |
@@ -248,6 +267,7 @@ just vault cancel                          # instead of batch
 just vault deposit 100                     # a user; then `settle` by the manager
 just vault settle
 just vault withdraw all
+just vault add-pools TKN2 TKN3             # more pools for the vault
 just vault params --escape-minutes 1       # then wait, and:
 just vault exit all
 ```

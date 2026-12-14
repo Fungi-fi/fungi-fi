@@ -18,6 +18,7 @@
 //   cancel                                cancel the vault's orders on Minswap
 //   settle                                value the vault, and fill users' orders
 //   params [--paused true|false] [--escape-minutes N]
+//   add-pools <TKNi> [<TKNj> …]           list more of Minswap's Ada pools, after those it has
 //   keeper [--porcini http://127.0.0.1:3000] [--every 15] [--yes]
 //                                         do what Porcini decides, and ask before each transaction
 //                                         (--yes: agree to all of them, without anyone there)
@@ -110,7 +111,7 @@ type OnChain = {
 const BATCHER_ACCOUNT = 1;
 const USER_ACCOUNT = 5;
 const COMMANDS = [
-  "setup", "flow", "status", "prices", "send", "collect", "cancel", "settle", "params", "batch",
+  "setup", "flow", "status", "prices", "send", "collect", "cancel", "settle", "params", "add-pools", "batch",
   "deposit", "withdraw", "cancel-order", "exit", "keeper", "scenario",
 ] as const;
 
@@ -149,7 +150,7 @@ if (!(COMMANDS as readonly string[]).includes(command ?? "")) usage(command && `
 const unknown = rest.find((a) => a.startsWith("--"));
 if (unknown) usage(`unknown option ${unknown}`);
 if (opts.yes && command !== "keeper") usage("--yes is for the keeper");
-if (command !== "send" && command !== "scenario" && rest.length > (["deposit", "withdraw", "exit"].includes(command!) ? 1 : 0)) usage(`too many arguments: ${rest.join(" ")}`);
+if (command !== "send" && command !== "scenario" && command !== "add-pools" && rest.length > (["deposit", "withdraw", "exit"].includes(command!) ? 1 : 0)) usage(`too many arguments: ${rest.join(" ")}`);
 
 /** A decimal number as a fraction, without going through a float. */
 function decimal(s: string, what: string): Rational {
@@ -777,6 +778,21 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
     if (opts.escape !== undefined) change.escapeTimeout = scaled(opts.escape, 60_000n, "--escape-minutes");
     if (Object.keys(change).length === 0) usage("params needs something to change: --paused, --escape-minutes");
     await (await open()).updateParams(change);
+  },
+  async "add-pools"() {
+    if (rest.length === 0) usage(`add-pools takes the token of each pool: ${onDevnet ? "TKN2 TKN3" : "<policyId>.<nameHex> …"}`);
+    const s = await open();
+    const tokens = rest.map(tokenOf);
+    const first = (await s.state()).params.datum.pools.length;
+    for (const [i, { assetB, view }] of (await s.newPools(tokens)).entries()) {
+      const { reserveA, reserveB, baseFeeANumerator, baseFeeBNumerator } = view.datum;
+      const fees = baseFeeANumerator === baseFeeBNumerator ? `${Number(baseFeeANumerator) / 100}%` : `${Number(baseFeeANumerator) / 100}% for ADA, ${Number(baseFeeBNumerator) / 100}% for the token`;
+      line(`pool ${first + i}`, `ADA/${labelOf(assetB)}: ${ada(reserveA)} and ${reserveB} of the token, fee ${fees}`);
+    }
+    await s.addPools(tokens);
+    const state = loadState()!;
+    saveState({ ...state, pools: [...state.pools, ...rest] });
+    await status();
   },
   async batch() {
     if (!onDevnet) return waitForBatchers();

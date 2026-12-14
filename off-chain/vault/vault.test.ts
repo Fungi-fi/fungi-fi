@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 
 import { unitOf } from "../minswap/pool.js";
 import type { Value } from "../minswap/liquidity.js";
-import { makeWorld, TOKEN_A, worldParts, type World } from "./fixture.js";
+import { makeWorld, TOKEN_A, TOKEN_B, worldParts, type World } from "./fixture.js";
 import { runFlow } from "./flow.js";
 import { DEFAULT_ORDER_OPTIONS } from "./plan.js";
-import { buildRebalanceTx, buildUpdateParamsTx } from "./txs.js";
+import { buildAddPoolsTx, buildRebalanceTx, buildUpdateParamsTx } from "./txs.js";
 
 const parts = worldParts();
 const ADA = 1_000_000n;
@@ -301,6 +301,70 @@ describe.skipIf(!parts)("the vault on Minswap", () => {
     expect(await refusal(buildUpdateParamsTx(ctx, await w.managerToken(), next))).toMatch(/a script failed/);
     await w.updateParams({ paused: true });
     expect((await w.state()).params.datum.paused).toBe(true);
+  }, TIMEOUT);
+
+  it("lists more pools, and trades on them next to the ones it had", async () => {
+    const w = await makeWorld(parts!, { listed: 1 });
+    // One has funds and an order in flight meanwhile
+    await w.rebalance([{ type: "zap-in", pool: 0, amount: 200n * ADA }]);
+    const [old] = (await w.state()).params.datum.pools;
+    const vault = (await w.state()).vault;
+
+    const receipt = await w.addPools([TOKEN_B]);
+    expect(receipt.size).toBeLessThan(16_384);
+    const { params, vault: after } = await w.state();
+    expect(after).toEqual(vault);
+    expect(params.datum.pools).toHaveLength(2);
+    expect(params.datum.pools[0]).toEqual(old);
+    expect(params.datum.pools[1]).toMatchObject({ assetB: TOKEN_B, maxWeight: old!.maxWeight, active: true });
+    // Another policy than the setup's, whose tokens are unique as well
+    expect(params.datum.pools[1]!.oracleFeed.policyId).not.toBe(old!.oracleFeed.policyId);
+    const live = (await w.pools()).get(1)!;
+    expect(live.price).toEqual({ num: live.view.datum.reserveA, den: live.view.datum.reserveB });
+
+    await w.batch(w.batcher);
+    await w.rebalance([{ type: "zap-in", pool: 1, amount: 100n * ADA }]);
+    await w.batch(w.batcher);
+    await w.rebalance([]);
+    for (const pool of [0, 1]) expect(await held(w, await lpUnit(w, pool))).toBeGreaterThan(0n);
+
+    // Its price gets old, and is published with the others; then `settle` values both
+    w.chain.advance(70n * 60_000n);
+    expect(await refusal(w.settle())).toMatch(/price is/);
+    await w.publishPrices();
+    await w.placeOrder(w.user, { action: { type: "Deposit", lovelace: 100n * ADA }, fee: ADA, minOut: 1n });
+    const { nav } = await w.settle();
+    expect(nav).toBeGreaterThan(985n * ADA);
+    expect(nav).toBeLessThan(1_000n * ADA);
+    await w.rebalance([{ type: "zap-out", pool: 1, amount: await held(w, await lpUnit(w, 1)) }]);
+    await w.batch(w.batcher);
+    await w.rebalance([]);
+    expect(await held(w, await lpUnit(w, 1))).toBe(0n);
+  }, TIMEOUT);
+
+  it("isn't stopped by a pool that trades the LP tokens of its own", async () => {
+    const w = await makeWorld(parts!, { listed: 1 });
+    // Anyone can make one, as someone did on preprod with those of ADA/MIN
+    w.addPool({ token: (await w.state()).params.datum.pools[0]!.lpAsset, ada: 5n * ADA, amount: 15_000n, fee: 30n });
+    expect((await w.pools()).get(0)!.view.datum.assetB).toEqual(TOKEN_A);
+    const sent = await w.rebalance([{ type: "zap-in", pool: 0, amount: 100n * ADA }]);
+    expect(sent.plan.orders).toHaveLength(1);
+  }, TIMEOUT);
+
+  it("refuses pools that it can't list, and anyone but the admin", async () => {
+    const w = await makeWorld(parts!, { listed: 1 });
+    expect(await refusal(w.addPools([TOKEN_A]))).toMatch(/already/);
+    expect(await refusal(w.addPools([TOKEN_B, TOKEN_B]))).toMatch(/named twice/);
+    expect(await refusal(w.addPools([{ policyId: "c3".repeat(28), tokenName: "" }]))).toMatch(/has no pool/);
+    expect(await refusal(w.addPools(Array(10).fill(TOKEN_B)))).toMatch(/can't have more than 10/);
+    expect(await refusal(w.addPools([]))).toMatch(/no pool to add/);
+    // With a UTxO of their own in place of the admin's token
+    const theirs = (await w.other.getWalletUtxos())[0]!;
+    const config = (await w.state()).params.datum.pools[0]!;
+    expect(
+      await refusal(buildAddPoolsTx(await w.ctx(w.other), theirs, [{ price: { num: 1n, den: 1n }, listed: (oracleFeed) => ({ ...config, oracleFeed }) }])),
+    ).toMatch(/script|evaluat/i);
+    expect((await w.state()).params.datum.pools).toHaveLength(1);
   }, TIMEOUT);
 
   it("says why an order can't be sent, before a script does", async () => {

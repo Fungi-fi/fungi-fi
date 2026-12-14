@@ -16,6 +16,17 @@ const MINUTE = 60_000n;
 /** `max_pools` in validators/enoki/params.ak: valuing each one costs. */
 export const MAX_POOLS = 10;
 
+/** How a pool is listed in the params, unless something else is wanted. */
+export const poolConfig = (d: MinswapDeployment, assetB: Asset, oracleFeed: Asset): ParamsDatum["pools"][number] => ({
+  poolNft: d.assets.poolAuthen,
+  lpAsset: { policyId: d.hashes.authenPolicyId, tokenName: lpAssetName(ADA, assetB) },
+  assetB,
+  oracleFeed,
+  orderAddress: plutusAddressOf(Address.fromBech32(d.addresses.order)),
+  maxWeight: percent(50),
+  active: true,
+});
+
 export function defaultParams(p: {
   scripts: VaultScripts;
   d: MinswapDeployment;
@@ -28,15 +39,7 @@ export function defaultParams(p: {
     ...vaultIdentity(p.scripts),
     treasury: plutusAddressOf(p.treasury),
     perfFee: percent(10),
-    pools: p.pools.map((assetB, index) => ({
-      poolNft: p.d.assets.poolAuthen,
-      lpAsset: { policyId: p.d.hashes.authenPolicyId, tokenName: lpAssetName(ADA, assetB) },
-      assetB,
-      oracleFeed: p.scripts.oracleFeed(index),
-      orderAddress: plutusAddressOf(Address.fromBech32(p.d.addresses.order)),
-      maxWeight: percent(50),
-      active: true,
-    })),
+    pools: p.pools.map((assetB, index) => poolConfig(p.d, assetB, p.scripts.oracleFeed(index))),
     minBuffer: percent(10),
     maxSlippage: percent(1),
     maxOracleDev: percent(2),

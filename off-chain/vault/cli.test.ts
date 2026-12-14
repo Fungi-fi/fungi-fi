@@ -90,14 +90,15 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   };
   const saved = () => JSON.parse(readFileSync(join(dir, "vault.json"), "utf8")) as {
     txs: { label: string }[];
+    pools: string[];
     registered?: string[];
     onChain?: Record<string, string>;
   };
 
   expect((await cli("status")).out).toMatch(/no vault on this devnet yet/);
-  const made = await ok("setup", "--escape-minutes", "2");
+  const made = await ok("setup", "--pools", "TKN0", "--escape-minutes", "2");
   expect(made).toMatch(/pool 0 +ADA\/TKN0/);
-  expect(made).toMatch(/pool 1 +ADA\/TKN1/);
+  expect(made).not.toMatch(/pool 1/);
   expect(saved().registered).toBeDefined();
   // Porcini finds the vault with this
   const { onChain } = saved();
@@ -124,6 +125,14 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   ]);
   await ok("setup");
   expect(saved().txs).toHaveLength(before + 3);
+
+  expect((await cli("add-pools")).out).toMatch(/takes the token of each pool/);
+  expect((await cli("add-pools", "TKN0")).out).toMatch(/already/);
+  expect((await cli("add-pools", "TKN1", "--dry-run")).out).toMatch(/pool 1 +ADA\/TKN1: 19469.221351 ADA[\s\S]*fee 1%[\s\S]*dry run: not submitted/);
+  expect(saved().pools).toEqual(["TKN0"]);
+  expect(await ok("add-pools", "TKN1")).toMatch(/add 1 pool\(s\)[\s\S]*pool 0 +ADA\/TKN0: spot[\s\S]*pool 1 +ADA\/TKN1: spot 0.00%/);
+  expect(saved().pools).toEqual(["TKN0", "TKN1"]);
+  expect(saved().onChain).toEqual(onChain);
 
   await ok("flow");
   await ok("deposit", "100.5");

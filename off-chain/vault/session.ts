@@ -2,6 +2,9 @@
 // a chain: cli.ts runs them on the devnet, and the tests on the emulator.
 import { Address, KeyHash, Transaction, type Client, type UTxO } from "@evolution-sdk/evolution";
 
+import type { Asset } from "../minswap/data.js";
+import type { PoolView } from "../minswap/liquidity.js";
+import { ADA, lpAssetName, unitOf } from "../minswap/pool.js";
 import type { MinswapDeployment } from "../minswap/scripts.js";
 import {
   buildBatchTx,
@@ -11,6 +14,7 @@ import {
   walletKeyHash,
   type BatchPlan,
 } from "../minswap/txs.js";
+import { MAX_POOLS, poolConfig } from "./config.js";
 import type { ParamsDatum, Rational, UserOrder } from "./data.js";
 import {
   DEFAULT_ORDER_OPTIONS,
@@ -23,6 +27,7 @@ import {
 } from "./plan.js";
 import type { VaultScripts, WITHDRAW_SCRIPTS } from "./scripts.js";
 import {
+  buildAddPoolsTx,
   buildCancelDexTx,
   buildCancelOrderTx,
   buildExitTx,
@@ -161,6 +166,26 @@ export async function openVault(c: SessionConfig) {
   };
   const dexOrders = async () => vaultDexOrders(d, v, await read.getUtxos(orderAddress));
 
+  /**
+   * Minswap's pools of Ada and these tokens, if the vault can list them all as well. Their
+   * spot prices are the first that are published for them.
+   */
+  const newPools = async (tokens: readonly Asset[]) => {
+    const { pools: listed } = (await state()).params.datum;
+    if (listed.length + tokens.length > MAX_POOLS) throw new Error(`the vault has ${listed.length} pool(s), and can't have more than ${MAX_POOLS}`);
+    const known = new Set(listed.map((p) => p.lpAsset.tokenName));
+    const out: { assetB: Asset; view: PoolView }[] = [];
+    for (const assetB of tokens) {
+      const lp = lpAssetName(ADA, assetB);
+      if (known.has(lp)) throw new Error(`the vault has ADA/${unitOf(assetB)} already, or it's named twice`);
+      known.add(lp);
+      const pool = await findPool(read, d, lp);
+      if (!pool) throw new Error(`Minswap has no pool of ADA and ${unitOf(assetB)}`);
+      out.push({ assetB, view: pool.view });
+    }
+    return out;
+  };
+
   return {
     scripts: v,
     refs,
@@ -171,6 +196,7 @@ export async function openVault(c: SessionConfig) {
     managerToken,
     adminToken,
     dexOrders,
+    newPools,
     userOrders: () => readUserOrders(read, v),
 
     /** Collect what Minswap returned, then send orders. `as` is anyone, without the manager. */
@@ -297,6 +323,15 @@ export async function openVault(c: SessionConfig) {
       const x = await ctx(manager);
       const built = await buildUpdateParamsTx(x, await adminToken(), { ...x.state.params.datum, ...change });
       return run("update params", manager, built);
+    },
+
+    /** List them in the params, with a price feed each. */
+    async addPools(tokens: readonly Asset[]) {
+      const added = (await newPools(tokens)).map(({ assetB, view }) => ({
+        price: { num: view.datum.reserveA, den: view.datum.reserveB },
+        listed: (feed: Asset) => poolConfig(d, assetB, feed),
+      }));
+      return run(`add ${added.length} pool(s)`, manager, await buildAddPoolsTx(await ctx(manager), await adminToken(), added));
     },
 
     /** Publish the spot price of every pool, times `times` (devnet: to play with the oracle). */

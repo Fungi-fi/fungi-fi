@@ -94,7 +94,7 @@ export async function makeMinswap(parts: Parts, pools: readonly TestPool[] = POO
   };
   chain.registered.add(d.hashes.poolBatchingHash);
 
-  for (const p of pools) {
+  const addPool = (p: TestPool) => {
     const plan = planPool(
       { assetA: ADA, amountA: p.ada, assetB: p.token, amountB: p.amount, baseFeeNumerator: p.fee },
       d.hashes.poolBatchingHash,
@@ -112,18 +112,20 @@ export async function makeMinswap(parts: Parts, pools: readonly TestPool[] = POO
       assets: toAssets(poolValue({ lpAsset, poolNft: d.assets.poolAuthen, assetA: ADA, assetB: p.token }, state, plan.poolLp)),
       datumOption: new InlineDatum.InlineDatum({ data: poolDatum({ ...plan.datum, feeSharingNumerator: p.feeSharing }) }),
     });
-  }
+  };
+  for (const p of pools) addPool(p);
 
-  return { chain, walletOf, batcher, manager, user, other, d, minswapRefs };
+  return { addPool, chain, walletOf, batcher, manager, user, other, d, minswapRefs };
 }
 
 /** That, and the vault, made with its own transactions. */
 export async function makeWorld(
   parts: Parts,
-  opts: { pools?: readonly TestPool[]; seedAda?: bigint; params?: Partial<ParamsDatum> } = {},
+  opts: { pools?: readonly TestPool[]; /** How many of them the vault starts with: all, if left out. */ listed?: number; seedAda?: bigint; params?: Partial<ParamsDatum> } = {},
 ) {
   const pools = opts.pools ?? POOLS;
-  const { chain, walletOf, batcher, manager, user, other, d, minswapRefs } = await makeMinswap(parts, pools);
+  const listed = pools.slice(0, opts.listed);
+  const { addPool, chain, walletOf, batcher, manager, user, other, d, minswapRefs } = await makeMinswap(parts, pools);
 
   /** Every transaction, with what it cost. */
   const receipts: Receipt[] = [];
@@ -143,11 +145,11 @@ export async function makeWorld(
       scripts,
       d,
       treasury: await manager.address(),
-      pools: pools.map((p) => p.token),
+      pools: listed.map((p) => p.token),
     }),
     ...opts.params,
   };
-  const prices = pools.map((p): Rational => ({ num: p.ada, den: p.amount }));
+  const prices = listed.map((p): Rational => ({ num: p.ada, den: p.amount }));
   await createVault(config, seed, { params, seedAda: opts.seedAda ?? 1_000n * ADA_UNIT, prices });
   await publishVaultRefs(config);
   await registerVault(config);
@@ -157,6 +159,7 @@ export async function makeWorld(
     ...vault,
     /** The same vault, for another way to run it. */
     open: (over: Partial<SessionConfig>) => openVault({ ...config, ...over }),
+    addPool,
     chain,
     walletOf,
     d,
