@@ -3,7 +3,7 @@
 //
 // The layouts are those of on-chain/lib/enoki/v2/datums.ak and v1/datums.ak, as
 // off-chain/vault/data.ts encodes them: `@list` records are plain lists of their
-// fields, and sums are constructors. Where everything is comes from the vault.json
+// fields, and sums are constructors. Where everything is comes from the vault's record
 // that the vault's CLI writes.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,6 +13,7 @@ import { Address, Assets, Bytes, Data, InlineDatum, TransactionHash, type UTxO }
 import type { ProviderClient } from "./chain.js";
 import type { Network } from "./config.js";
 import type { Value } from "./quote.js";
+import { DEFAULT_STRATEGY, type StrategyId } from "./strategies.js";
 import type { OraclePrice, PendingOrder, PoolConfig, Rational, UserOrder, VaultDatum, VaultParams, VaultState } from "./vault.js";
 
 // ---------- where it is ----------
@@ -20,7 +21,7 @@ import type { OraclePrice, PendingOrder, PoolConfig, Rational, UserOrder, VaultD
 /** There is no vault to read (yet), and what to do about it. */
 export class NoVault extends Error {}
 
-/** vault.json's `onChain` (off-chain/vault/cli.ts). Tokens are units. */
+/** `onChain` in a vault's record (off-chain/vault/cli.ts). Tokens are units. */
 export type VaultRecord = {
   paramsAddress: string;
   vaultAddress: string;
@@ -32,15 +33,20 @@ export type VaultRecord = {
 };
 const FIELDS = ["paramsAddress", "vaultAddress", "orderAddress", "feedsAddress", "paramsToken", "vaultToken", "shareToken"] as const;
 
-export const vaultRecordPath = (projectDir: string, network: Network = "devnet") => resolve(projectDir, `off-chain/minswap/deployed/${network}/vault.json`);
+/** `vault.json` is the Balanced vault's, which was there before the others. */
+export const vaultRecordPath = (projectDir: string, network: Network = "devnet", id: StrategyId = DEFAULT_STRATEGY) =>
+  resolve(projectDir, `off-chain/minswap/deployed/${network}/${id === DEFAULT_STRATEGY ? "vault" : `vault-${id}`}.json`);
+
+/** How to run one of the vault's commands for it. */
+export const vaultCommand = (command: string, id: StrategyId) => `just -f off-chain/Justfile vault ${command}${id === DEFAULT_STRATEGY ? "" : ` --vault ${id}`}`;
 
 /** The vault's record, or undefined if there is no vault yet. Throws if it's from before `onChain`. */
-export function loadVaultRecord(projectDir: string, network: Network = "devnet"): VaultRecord | undefined {
-  const path = vaultRecordPath(projectDir, network);
+export function loadVaultRecord(projectDir: string, network: Network = "devnet", id: StrategyId = DEFAULT_STRATEGY): VaultRecord | undefined {
+  const path = vaultRecordPath(projectDir, network, id);
   if (!existsSync(path)) return undefined;
   const { onChain } = JSON.parse(readFileSync(path, "utf-8")) as { onChain?: Partial<VaultRecord> };
   if (!onChain || FIELDS.some((f) => typeof onChain[f] !== "string")) {
-    throw new NoVault(`${path} doesn't say where the vault is: run "just -f off-chain/Justfile vault status" once`);
+    throw new NoVault(`${path} doesn't say where the vault is: run "${vaultCommand("status", id)}" once`);
   }
   return onChain as VaultRecord;
 }

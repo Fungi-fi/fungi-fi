@@ -153,7 +153,7 @@ describe("HTTP routes", () => {
     });
     const poller = new Poller(task, 60_000);
     const routes = makeRoutes({
-      config: { ...config, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", pace: NORMAL, dbPath: ":memory:" },
+      config: { ...config, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", paces: NORMAL, dbPath: ":memory:" },
       store,
       poller,
     });

@@ -12,16 +12,20 @@
 //   GET  /pools/:poolId/quote/deposit?amountA=&amountB=&slippageBps=
 //   GET  /pools/:poolId/quote/withdraw?lp=&slippageBps=
 //   GET  /pools/:poolId/quote/zap-out?lp=&want=a|b&slippageBps=
-// (`window` and `exitWindow` default to the pace that Porcini runs at: config.ts.)
+// (`strategy` is conservative, balanced or aggressive, and balanced by default. `window` and
+// `exitWindow` default to the strategy's pace: strategies.ts.)
 //   GET  /pools/:poolId/yield?window=24h
-//   GET  /strategies/rank?window=24h
-//   GET  /strategies/allocate?ada=&window=24h
-//   GET  /vault                                  the vault as it is on chain now
-//   GET  /vault/decision?window=24h&exitWindow=7d  what its manager should do now
-//   GET  /vault/preview/deposit?amount=          shares for that much lovelace
-//   GET  /vault/preview/withdraw?shares=         lovelace for those shares
+//   GET  /strategies                             the three, with their settings and pace
+//   GET  /strategies/rank?strategy=&window=24h
+//   GET  /strategies/allocate?ada=&strategy=&window=24h
+//   GET  /vaults                                 which vaults there are. Their ids are the strategies'
+//   GET  /vaults/:id                             a vault as it is on chain now
+//   GET  /vaults/:id/decision?window=24h&exitWindow=7d  what its manager should do now
+//   GET  /vaults/:id/preview/deposit?amount=     shares for that much lovelace
+//   GET  /vaults/:id/preview/withdraw?shares=    lovelace for those shares
+//   GET  /vault, /vault/decision, …              the same, of the balanced vault
 //   GET  /positions/report?poolId=&lp=&deposited=&since=   did a real position make money, and why
-//   GET  /backtest?ada=&since=&window=                      what following Porcini's advice at `since` did
+//   GET  /backtest?ada=&since=&strategy=&window=            what following Porcini's advice at `since` did
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import { networkOf, readConnection, type Config } from "./config.js";
@@ -32,10 +36,11 @@ import type { Poller } from "./poller.js";
 import { poolFromRow, quoteDeposit, quoteSwap, quoteWithdraw, quoteZapOut, type Pool } from "./quote.js";
 import { backtest, parseSince, positionReport } from "./scorecard.js";
 import { errorMessage } from "./snapshot.js";
+import { DEFAULT_STRATEGY, isStrategyId, STRATEGIES, STRATEGY_IDS, type StrategyId } from "./strategies.js";
 import { allocate, rankPools } from "./strategy.js";
 import { previewDeposit, previewWithdraw } from "./vault.js";
-import { describeVault, makeAdvisor, type Advice, type AdviceOptions } from "./advisor.js";
-import { NoVault } from "./vault-state.js";
+import { describeVault, fallsUpTo, makeAdvisor, type Advice, type AdviceOptions } from "./advisor.js";
+import { loadVaultRecord, NoVault } from "./vault-state.js";
 import { parseWindow, poolYield } from "./yield.js";
 
 type Reply = { status: number; body: unknown };
@@ -73,6 +78,21 @@ function windowParam(url: URL, fallback: number, name = "window"): number {
   }
 }
 
+function strategyParam(url: URL): StrategyId {
+  const raw = url.searchParams.get("strategy") || DEFAULT_STRATEGY;
+  if (!isStrategyId(raw)) throw new BadRequest(`unknown strategy "${raw}": use ${STRATEGY_IDS.join(", ")}`);
+  return raw;
+}
+
+/** The vault that a path names, or the balanced one for `/vault…`. */
+function vaultId(raw: string | undefined): StrategyId {
+  if (raw === undefined) return DEFAULT_STRATEGY;
+  if (!isStrategyId(raw)) throw new NotFound(`there is no vault "${raw}": they are ${STRATEGY_IDS.join(", ")}`);
+  return raw;
+}
+/** `/vaults/:id` and what is under it, and the same under `/vault`. */
+const ofVault = (rest = "") => new RegExp(`^/(?:vault|vaults/([a-z0-9-]+))${rest}$`);
+
 function sinceParam(url: URL): number {
   const raw = url.searchParams.get("since");
   if (!raw) throw new BadRequest("missing ?since= (an ISO time, or a duration ago like 30m, 2h)");
@@ -96,7 +116,7 @@ function quoting<T>(f: () => T): T {
   }
 }
 
-/** Rows per pool read for a yield: a week of 5-minute polls, with room to spare. */
+/** Rows per pool read for a yield: two weeks of 5-minute polls, with room to spare. */
 const HISTORY_ROWS = 5000;
 
 type ServerDeps = {
@@ -110,7 +130,7 @@ type ServerDeps = {
 export function makeRoutes(opts: ServerDeps): Route[] {
   const { config, store, poller } = opts;
   const advise = opts.advise ?? makeAdvisor({ config, store });
-  const strategy = settingsFor(config.pace);
+  const settings = (id: StrategyId) => settingsFor(config.paces[id], id);
 
   const latestPool = (raw: string): { row: PoolRow; pool: Pool } => {
     const id = raw.toLowerCase();
@@ -120,13 +140,16 @@ export function makeRoutes(opts: ServerDeps): Route[] {
   };
   const slippage = (url: URL) => ({ slippageBps: bigParam(url, "slippageBps", 100n) });
   const rank = (url: URL) => {
-    const windowMs = windowParam(url, config.pace.windowMs);
-    const yields = store.latestPools().pools.map((p) => poolYield(store.poolHistory(p.poolId, HISTORY_ROWS), windowMs));
-    return rankPools(yields, strategy);
+    const id = strategyParam(url);
+    const windowMs = windowParam(url, config.paces[id].windowMs);
+    const { pools } = store.latestPools();
+    const yields = pools.map((p) => poolYield(store.poolHistory(p.poolId, HISTORY_ROWS), windowMs));
+    const s = settings(id);
+    return rankPools(yields, s, s.maxFall === null ? undefined : fallsUpTo(store, pools, s.exitWindowMs));
   };
 
-  const valued = async () => {
-    const { vault, worth, problem } = await advise();
+  const valued = async (id: StrategyId) => {
+    const { vault, worth, problem } = await advise({ strategy: id });
     if (!worth) throw new Error(problem);
     return { vault, worth };
   };
@@ -148,7 +171,7 @@ export function makeRoutes(opts: ServerDeps): Route[] {
         }
         return ok({
           pollIntervalMs: config.pollIntervalMs,
-          pace: config.pace,
+          paces: config.paces,
           minPoolLovelace: config.minPoolLovelace,
           network: networkOf(config),
           // Without the key
@@ -228,9 +251,14 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       pattern: /^\/pools\/([0-9a-fA-F]+)\/yield$/,
       handler: ([raw], url) => {
         const { row } = latestPool(raw!);
-        const r = poolYield(store.poolHistory(row.poolId, HISTORY_ROWS), windowParam(url, config.pace.windowMs));
+        const r = poolYield(store.poolHistory(row.poolId, HISTORY_ROWS), windowParam(url, config.paces[strategyParam(url)].windowMs));
         return ok(r.ok ? r.yield : { poolId: row.poolId, yield: null, reason: r.reason });
       },
+    },
+    {
+      method: "GET",
+      pattern: /^\/strategies$/,
+      handler: () => ok(STRATEGY_IDS.map((id) => ({ id, label: STRATEGIES[id].label, pace: config.paces[id], settings: settings(id) }))),
     },
     {
       method: "GET",
@@ -240,41 +268,49 @@ export function makeRoutes(opts: ServerDeps): Route[] {
     {
       method: "GET",
       pattern: /^\/strategies\/allocate$/,
-      handler: (_, url) => ok(allocate(bigParam(url, "ada") * 1_000_000n, rank(url), strategy)),
+      handler: (_, url) => ok(allocate(bigParam(url, "ada") * 1_000_000n, rank(url), settings(strategyParam(url)))),
     },
     {
       method: "GET",
-      pattern: /^\/vault\/preview\/deposit$/,
-      handler: async (_, url) => {
+      pattern: /^\/vaults$/,
+      handler: () =>
+        ok(STRATEGY_IDS.map((id) => ({ id, label: STRATEGIES[id].label, network: networkOf(config), onRecord: loadVaultRecord(config.projectDir, networkOf(config), id) !== undefined }))),
+    },
+    {
+      method: "GET",
+      pattern: ofVault("/preview/deposit"),
+      handler: async ([id], url) => {
         const amount = bigParam(url, "amount");
-        const { vault, worth } = await valued();
+        const { vault, worth } = await valued(vaultId(id));
         return ok(quoting(() => previewDeposit(vault, worth, amount)));
       },
     },
     {
       method: "GET",
-      pattern: /^\/vault\/preview\/withdraw$/,
-      handler: async (_, url) => {
+      pattern: ofVault("/preview/withdraw"),
+      handler: async ([id], url) => {
         const shares = bigParam(url, "shares");
-        const { vault, worth } = await valued();
+        const { vault, worth } = await valued(vaultId(id));
         return ok(quoting(() => previewWithdraw(vault, worth, shares)));
       },
     },
     {
       method: "GET",
-      pattern: /^\/vault$/,
-      handler: async () => ok(describeVault(await advise())),
+      pattern: ofVault(),
+      handler: async ([id]) => ok(describeVault(await advise({ strategy: vaultId(id) }))),
     },
     {
       method: "GET",
-      pattern: /^\/vault\/decision$/,
-      handler: async (_, url) => {
-        const { at, network, decision, vault } = await advise({
-          windowMs: windowParam(url, config.pace.windowMs),
-          exitWindowMs: windowParam(url, config.pace.exitWindowMs, "exitWindow"),
+      pattern: ofVault("/decision"),
+      handler: async ([raw], url) => {
+        const id = vaultId(raw);
+        const { at, network, strategy, decision, vault } = await advise({
+          strategy: id,
+          windowMs: windowParam(url, config.paces[id].windowMs),
+          exitWindowMs: windowParam(url, config.paces[id].exitWindowMs, "exitWindow"),
         });
         // `vault` is the UTxO that this was decided on: once it's spent, ask again
-        return ok({ at, network, vault: vault.ref, ...decision });
+        return ok({ at, network, strategy, vault: vault.ref, ...decision });
       },
     },
     {
@@ -297,7 +333,9 @@ export function makeRoutes(opts: ServerDeps): Route[] {
       pattern: /^\/backtest$/,
       handler: (_, url) => {
         const rows = new Map(store.latestPools().pools.map((p) => [p.poolId, store.poolHistory(p.poolId, HISTORY_ROWS)]));
-        return ok(backtest(rows, bigParam(url, "ada") * 1_000_000n, sinceParam(url), windowParam(url, config.pace.windowMs), strategy));
+        const id = strategyParam(url);
+        const s = settings(id);
+        return ok(backtest(rows, bigParam(url, "ada") * 1_000_000n, sinceParam(url), windowParam(url, config.paces[id].windowMs), s, s.exitWindowMs));
       },
     },
   ];

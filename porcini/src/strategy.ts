@@ -14,9 +14,10 @@ import {
   type WithdrawQuote,
   type ZapOutQuote,
 } from "./quote.js";
-import type { PoolYield, YieldResult } from "./yield.js";
+import type { Fall, PoolYield, YieldResult } from "./yield.js";
 
 const ADA = 1_000_000n;
+const inAda = (x: bigint) => `${(Number(x) / 1e6).toFixed(2)} ADA`;
 
 export type StrategySettings = {
   minTvlLovelace: bigint;
@@ -30,8 +31,15 @@ export type StrategySettings = {
   slippageBps: bigint;
   maxBatcherFee: bigint;
   outputAda: bigint;
+  /** How many times impermanent loss counts in a pool's net APY. */
+  ilWeight: number;
+  /** The token stop: leave a pool when its token is this far under its high, as a fraction. Null: never. */
+  maxFall: number | null;
+  /** How often a pool can be entered within a year. Null: as often as it pays. */
+  maxEntriesPerYear: number | null;
 };
 
+/** Those of the Balanced strategy. The others are in strategies.ts. */
 export const DEFAULT_SETTINGS: StrategySettings = {
   minTvlLovelace: 20_000n * ADA,
   minHistoryMs: 3_600_000,
@@ -44,6 +52,9 @@ export const DEFAULT_SETTINGS: StrategySettings = {
   slippageBps: 100n,
   maxBatcherFee: DEFAULT_MAX_BATCHER_FEE,
   outputAda: DEFAULT_OUTPUT_ADA,
+  ilWeight: 1,
+  maxFall: null,
+  maxEntriesPerYear: null,
 };
 
 export type Action =
@@ -74,13 +85,17 @@ export type Ranked = {
   eligible: boolean;
   /** Ineligible for a reason no yield can fix: not an ADA pool, or too shallow. */
   structural: boolean;
+  /** Its token fell too far: a position is sold, whatever the yield says. */
+  stopped: boolean;
   reasons: string[];
+  /** The yield's, with impermanent loss counted `ilWeight` times. */
   netApy: number | null;
   pool: Pool | null;
   yield: PoolYield | null;
 };
 
-export function rankPools(results: YieldResult[], s: StrategySettings = DEFAULT_SETTINGS): Ranked[] {
+/** `falls`: how far each pool's token is under its high, by pool id, for strategies with a token stop. */
+export function rankPools(results: YieldResult[], s: StrategySettings = DEFAULT_SETTINGS, falls: ReadonlyMap<string, Fall> = new Map()): Ranked[] {
   const ranked = results.map((r): Ranked => {
     const pool = r.ok ? r.yield.latest : r.latest;
     const poolId = r.ok ? r.yield.poolId : r.poolId;
@@ -94,10 +109,18 @@ export function rankPools(results: YieldResult[], s: StrategySettings = DEFAULT_
       reasons.push(`too shallow: ${pool.reserveA / ADA} ADA a side, needs ${s.minTvlLovelace / ADA}`);
       structural = true;
     }
+    const netApy = r.ok ? r.yield.netApy + (s.ilWeight - 1) * r.yield.ilApy : null;
+    const fall = falls.get(poolId);
+    let stopped = false;
+    if (s.maxFall !== null && fall && fall.now >= s.maxFall) {
+      // One odd snapshot keeps new ADA out, but it doesn't sell
+      stopped = fall.held >= s.maxFall;
+      reasons.push(`its token is ${(fall.now * 100).toFixed(1)}% under its high, and the limit is ${s.maxFall * 100}%`);
+    }
     if (!r.ok) reasons.push(`yield unknown: ${r.reason}`);
     else if (r.yield.elapsedMs < s.minHistoryMs) reasons.push(`history too short: ${Math.round(r.yield.elapsedMs / 60_000)} min, needs ${Math.round(s.minHistoryMs / 60_000)}`);
-    else if (r.yield.netApy <= 0) reasons.push(`net APY ${(r.yield.netApy * 100).toFixed(2)}% ≤ 0: impermanent loss outweighs fees`);
-    return { poolId, eligible: reasons.length === 0, structural, reasons, netApy: r.ok ? r.yield.netApy : null, pool, yield: r.ok ? r.yield : null };
+    else if (netApy! <= 0) reasons.push(`net APY ${(netApy! * 100).toFixed(2)}% ≤ 0: impermanent loss outweighs fees`);
+    return { poolId, eligible: reasons.length === 0, structural, stopped, reasons, netApy, pool, yield: r.ok ? r.yield : null };
   });
   return ranked.sort((a, b) => Number(b.eligible) - Number(a.eligible) || (b.netApy ?? -Infinity) - (a.netApy ?? -Infinity));
 }
@@ -130,6 +153,12 @@ export function roundTrip(pool: Pool, size: bigint, s: StrategySettings = DEFAUL
 }
 
 const poolCap = (pool: Pool, s: StrategySettings) => floorDiv(2n * pool.reserveA * s.maxPoolShareBps, 10_000n);
+
+/** The most of the vault in one pool: the strategy's limit, or the pool's own if that's lower. */
+function shareCap(poolId: string, s: StrategySettings, weightBps?: (poolId: string) => bigint): bigint {
+  const own = weightBps?.(poolId) ?? s.maxVaultShareBps;
+  return own < s.maxVaultShareBps ? own : s.maxVaultShareBps;
+}
 
 // ---------------------------------------------------------------------------
 // Allocation of new capital
@@ -172,8 +201,7 @@ export function allocate(
   for (const r of ranked) {
     if (!r.eligible || !r.pool || r.netApy === null) continue;
     const held = existing.get(r.poolId) ?? 0n;
-    const own = opts.weightBps?.(r.poolId) ?? s.maxVaultShareBps;
-    const vaultRoom = floorDiv(nav * (own < s.maxVaultShareBps ? own : s.maxVaultShareBps), 10_000n) - held;
+    const vaultRoom = floorDiv(nav * shareCap(r.poolId, s, opts.weightBps), 10_000n) - held;
     const poolRoom = poolCap(r.pool, s) - held;
     const size = [remaining - orderOverhead(s), vaultRoom, poolRoom].reduce((a, b) => (a < b ? a : b));
     if (size <= 0n) {
@@ -219,7 +247,13 @@ export type Rebalance = { actions: Action[]; decisions: Decision[] };
 export type RebalanceOptions = {
   /** Pools to move to, if they're judged on something else than `ranked`, which judges the positions. */
   targets?: Ranked[];
+  weightBps?: AllocateOptions["weightBps"];
   refuse?: AllocateOptions["refuse"];
+  /**
+   * Lovelace of fees that each position has earned, by pool id. If it's there, a position is
+   * only sold by choice once that pays for the orders: see `unpaid`.
+   */
+  earned?: ReadonlyMap<string, bigint>;
 };
 
 /**
@@ -231,7 +265,7 @@ export function rebalance(
   ranked: Ranked[],
   s: StrategySettings = DEFAULT_SETTINGS,
   cash = 0n,
-  { targets = ranked, refuse }: RebalanceOptions = {},
+  { targets = ranked, weightBps, refuse, earned }: RebalanceOptions = {},
 ): Rebalance {
   const byId = new Map(ranked.map((r) => [r.poolId, r]));
   const out: Rebalance = { actions: [], decisions: [] };
@@ -243,6 +277,13 @@ export function rebalance(
     if (pool && p.lp > 0n) held.set(p.poolId, (held.get(p.poolId) ?? 0n) + positionValue(pool, p.lp).valueA);
   }
   const nav = cash + [...held.values()].reduce((a, b) => a + b, 0n);
+
+  /** Why a position has to wait: its fees don't pay for that many orders yet. */
+  const unpaid = (poolId: string, orders: bigint): string | undefined => {
+    const has = earned?.get(poolId) ?? 0n;
+    const needs = orders * orderCost(s);
+    return earned && has < needs ? `its fees so far (${inAda(has)}) don't pay for the ${orders === 1n ? "order" : `${orders} orders`} yet (${inAda(needs)})` : undefined;
+  };
 
   for (const p of positions) {
     const r = byId.get(p.poolId);
@@ -260,7 +301,7 @@ export function rebalance(
       held.set(p.poolId, (held.get(p.poolId) ?? 0n) - value);
     };
 
-    if (r.structural) {
+    if (r.structural || r.stopped) {
       exit(r.reasons.join("; "));
       continue;
     }
@@ -270,6 +311,11 @@ export function rebalance(
     }
     const loss = r.netApy <= 0 ? income(value, -r.netApy, s) : 0n;
     if (r.netApy <= 0 && worthIt(loss, exitCost, s)) {
+      const wait = unpaid(p.poolId, 1n);
+      if (wait) {
+        out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `net APY ${(r.netApy * 100).toFixed(2)}%, but ${wait}` });
+        continue;
+      }
       exit(`net APY ${(r.netApy * 100).toFixed(2)}%: expected loss ${loss} over ${s.horizonDays} days beats the exit cost ${exitCost}`);
       continue;
     }
@@ -281,7 +327,7 @@ export function rebalance(
       continue;
     }
     const already = held.get(best.poolId) ?? 0n;
-    const room = [poolCap(best.pool!, s) - already, floorDiv(nav * s.maxVaultShareBps, 10_000n) - already].reduce((a, b) => (a < b ? a : b));
+    const room = [poolCap(best.pool!, s) - already, floorDiv(nav * shareCap(best.poolId, s, weightBps), 10_000n) - already].reduce((a, b) => (a < b ? a : b));
     if (room <= 0n) {
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `better pool ${best.poolId} is at its cap` });
       continue;
@@ -314,6 +360,11 @@ export function rebalance(
       : "it wouldn't pay for getting in and out";
     if (wontEnter !== undefined) {
       out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `can't move to ${best.poolId}: ${wontEnter}` });
+      continue;
+    }
+    const wait = unpaid(p.poolId, 2n);
+    if (wait) {
+      out.decisions.push({ poolId: p.poolId, decision: "hold", reason: `moving to ${best.poolId} would pay, but ${wait}` });
       continue;
     }
     const zapIndex = out.actions.length;

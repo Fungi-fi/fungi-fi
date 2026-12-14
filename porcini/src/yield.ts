@@ -79,6 +79,26 @@ export function poolYield(rows: PoolRow[], windowMs = DEFAULT_WINDOW_MS): YieldR
   };
 }
 
+/** How far a pool's token is under its high, as fractions: 0.2 is 20% under. Never negative. */
+export type Fall = {
+  now: number;
+  /** The same at the highest of the price now and those of the last two snapshots: what has lasted. */
+  held: number;
+};
+
+/**
+ * From a pool's stored prices (of B in A) over a window, oldest first, and its price now.
+ * A high only counts if two snapshots in a row had it, so that an odd one doesn't make a
+ * fall out of nothing. Null with fewer than two snapshots.
+ */
+export function fallFrom(prices: readonly number[], now: number): Fall | null {
+  if (prices.length < 2) return null;
+  let high = 0;
+  for (let i = 1; i < prices.length; i++) high = Math.max(high, Math.min(prices[i - 1]!, prices[i]!));
+  const under = (price: number) => Math.max(0, 1 - price / high);
+  return { now: under(now), held: under(Math.max(now, prices.at(-1)!, prices.at(-2)!)) };
+}
+
 /** Parse a window like `24h`, `7d`, `30m` or plain milliseconds. */
 export function parseWindow(raw: string | null, fallback = DEFAULT_WINDOW_MS): number {
   if (raw === null || raw.trim() === "") return fallback;

@@ -37,7 +37,7 @@ const t0 = Date.UTC(2026, 11, 12);
 store.recordSnapshot({ takenAt: new Date(t0), status: "ok", pools: [pool(0n)], durationMs: 1 });
 store.recordSnapshot({ takenAt: new Date(t0 + 2 * HOUR), status: "ok", pools: [pool(40n)], durationMs: 1 });
 const poller = new Poller(async () => store.latestSnapshot()!, 60_000);
-const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", pace: NORMAL, dbPath: ":memory:", minPoolLovelace: 0n };
+const config = { projectDir: "/nowhere", explicit: {}, pollIntervalMs: 60_000, port: 0, host: "127.0.0.1", paces: NORMAL, dbPath: ":memory:", minPoolLovelace: 0n };
 const routes = makeRoutes({ config, store, poller });
 const get = async (url: string) => {
   const r = await dispatch(routes, "GET", url);
@@ -89,6 +89,16 @@ describe("yield and strategy routes", () => {
     expect(a.body.actions[0].quote.amountA).toBe(String(30_000n * ADA));
   });
 
+  test("each strategy has its own rules", async () => {
+    // Two hours of history are too few for this one
+    expect((await get(`/strategies/rank?strategy=conservative`)).body[0].reasons.join()).toMatch(/history too short/);
+    expect((await get(`/strategies/allocate?ada=100000&strategy=aggressive`)).body.actions[0].quote.amountA).toBe(String(25_000n * ADA));
+    expect((await get(`/strategies`)).body.map((s: { id: string }) => s.id)).toEqual(["conservative", "balanced", "aggressive"]);
+    expect((await get(`/strategies/rank?strategy=reckless`)).status).toBe(400);
+    const b = await get(`/backtest?ada=10000&strategy=aggressive&since=${new Date(t0 + 2 * HOUR).toISOString()}`);
+    expect(b.status).toBe(200);
+  });
+
   test("position report and backtest", async () => {
     const lp = 1_000_000_000n; // ≈ 1 113 ADA of value in this pool
     const r = await get(`/positions/report?poolId=${ID}&lp=${lp}&deposited=${1_000n * ADA}&since=${new Date(t0).toISOString()}`);
@@ -127,7 +137,7 @@ describe("vault routes", () => {
     advise: async (o) => {
       asked.push(o);
       const decision = decide({ vault, pools: live, yields: [], exitYields: [], now: NOW });
-      return { at: "now", network: "devnet", vault, priced, worth: valueVault(vault, priced), decision };
+      return { at: "now", network: "devnet", strategy: o?.strategy ?? "balanced", vault, priced, worth: valueVault(vault, priced), decision };
     },
   });
   const ask = async (url: string) => {
@@ -138,12 +148,24 @@ describe("vault routes", () => {
   test("the vault, its decision and the previews", async () => {
     expect((await ask("/vault")).body).toMatchObject({ network: "devnet", ref: vault.ref, nav: String(100n * ADA), pools: [{ index: 0, stalePrice: null }, { index: 1 }] });
     expect((await ask("/vault/decision?window=2h&exitWindow=3d")).body).toMatchObject({ network: "devnet", vault: vault.ref, action: "hold", trades: [] });
-    expect(asked.at(-1)).toEqual({ windowMs: 2 * HOUR, exitWindowMs: 72 * HOUR });
+    expect(asked.at(-1)).toEqual({ strategy: "balanced", windowMs: 2 * HOUR, exitWindowMs: 72 * HOUR });
     expect((await ask(`/vault/preview/deposit?amount=${10n * ADA}`)).body.shares).toBe(String(10n * ADA));
     expect((await ask(`/vault/preview/withdraw?shares=${99n * ADA}`)).body).toMatchObject({ lovelace: String(99n * ADA), needsSale: true });
     expect((await ask("/vault/preview/withdraw")).status).toBe(400);
     expect((await ask("/vault/preview/deposit?amount=0")).status).toBe(400);
     expect((await ask("/vault/decision?exitWindow=never")).status).toBe(400);
+  });
+
+  test("each vault by its id, and /vault is the balanced one", async () => {
+    expect((await ask("/vault")).body.strategy).toBe("balanced");
+    expect((await ask("/vaults/aggressive")).body.strategy).toBe("aggressive");
+    const d = await ask("/vaults/conservative/decision");
+    expect(d.body).toMatchObject({ strategy: "conservative", vault: vault.ref });
+    expect(asked.at(-1)).toEqual({ strategy: "conservative", windowMs: 168 * HOUR, exitWindowMs: 336 * HOUR });
+    expect((await ask(`/vaults/aggressive/preview/deposit?amount=${10n * ADA}`)).status).toBe(200);
+    expect((await ask("/vaults")).body).toMatchObject([{ id: "conservative", onRecord: false }, { id: "balanced" }, { id: "aggressive" }]);
+    expect((await ask("/vaults/reckless")).status).toBe(404);
+    expect((await ask("/vaults/reckless/decision")).body.error).toMatch(/conservative, balanced, aggressive/);
   });
 
   test("without a devnet or a vault, they say so", async () => {

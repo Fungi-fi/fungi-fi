@@ -16,7 +16,7 @@ import type { PoolRow } from "./db.js";
 import { floorDiv, growthIndex } from "./math.js";
 import { poolFromRow, positionValue, quoteZapOut, type Pool } from "./quote.js";
 import { allocate, DEFAULT_SETTINGS, orderCost, rankPools, type StrategySettings } from "./strategy.js";
-import { poolYield } from "./yield.js";
+import { fallFrom, poolYield, type Fall } from "./yield.js";
 
 const DAY_MS = 86_400_000n;
 /** Fees at or below this many lovelace are rounding noise. */
@@ -167,7 +167,10 @@ export type Backtest = {
  * right: a position is worth lp × (value per LP), and a deposit at the pool's
  * ratio doesn't change the value per LP. What it ignores is that a deeper pool
  * gives slightly less fee per LP and slightly less price impact on the way out,
- * which at ≤ 1% of a pool is far below the numbers reported.
+ * which at ≤ 2% of a pool is far below the numbers reported.
+ *
+ * It doesn't know a vault: every stored pool can be used, up to the strategy's own limit,
+ * and the limit on entries doesn't apply. `fallWindowMs` is the window of the token stop.
  */
 export function backtest(
   rowsByPool: Map<string, PoolRow[]>,
@@ -175,20 +178,28 @@ export function backtest(
   sinceMs: number,
   windowMs: number,
   s: StrategySettings = DEFAULT_SETTINGS,
+  fallWindowMs?: number,
 ): Backtest {
   const at = (r: PoolRow) => Date.parse(r.takenAt);
   const newest = (rows: PoolRow[]) => rows.reduce((a, b) => (at(b) > at(a) ? b : a));
   const yields = [];
   const nowRow = new Map<string, PoolRow>();
   const entryRow = new Map<string, PoolRow>();
+  const falls = new Map<string, Fall>();
   for (const [poolId, rows] of rowsByPool) {
     const before = rows.filter((r) => at(r) <= sinceMs);
     if (before.length === 0 || rows.length === 0) continue;
     entryRow.set(poolId, newest(before));
     nowRow.set(poolId, newest(rows));
     yields.push(poolYield(before, windowMs));
+    if (s.maxFall !== null && fallWindowMs !== undefined) {
+      const price = (r: PoolRow) => Number(r.reserveA) / Number(r.reserveB);
+      const seen = before.filter((r) => at(r) >= sinceMs - fallWindowMs).sort((a, b) => at(a) - at(b));
+      const fall = fallFrom(seen.map(price), price(newest(before)));
+      if (fall) falls.set(poolId, fall);
+    }
   }
-  const alloc = allocate(capital, rankPools(yields, s), s);
+  const alloc = allocate(capital, rankPools(yields, s, falls), s);
   const positions: PositionReport[] = [];
   for (const a of alloc.actions) {
     if (a.kind !== "deposit") continue;

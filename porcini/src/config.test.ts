@@ -26,7 +26,11 @@ describe("loadConfig", () => {
   test("defaults", () => {
     const c = loadConfig({});
     expect(c.pollIntervalMs).toBe(300_000);
-    expect(c.pace).toEqual({ windowMs: 86_400_000, minHistoryMs: 3_600_000, exitWindowMs: 604_800_000 });
+    expect(c.paces).toEqual({
+      conservative: { windowMs: 604_800_000, minHistoryMs: 172_800_000, exitWindowMs: 1_209_600_000, earnFirst: false },
+      balanced: { windowMs: 86_400_000, minHistoryMs: 3_600_000, exitWindowMs: 604_800_000, earnFirst: false },
+      aggressive: { windowMs: 21_600_000, minHistoryMs: 3_600_000, exitWindowMs: 172_800_000, earnFirst: false },
+    });
     expect(c.port).toBe(3000);
     expect(c.dbPath).toBe("./porcini.sqlite");
     expect(c.minPoolLovelace).toBe(0n);
@@ -41,11 +45,21 @@ describe("loadConfig", () => {
   });
 
   test("a fast pace for the devnet, which can be changed", () => {
-    const fast = { windowMs: 300_000, minHistoryMs: 180_000, exitWindowMs: 600_000 };
-    expect(loadConfig({ PACE: "fast" })).toMatchObject({ pollIntervalMs: 60_000, pace: fast });
-    expect(loadConfig({ DEFAULT_PACE: "fast" }).pace).toEqual(fast);
+    const fast = {
+      conservative: { windowMs: 600_000, minHistoryMs: 360_000, exitWindowMs: 1_200_000, earnFirst: true },
+      balanced: { windowMs: 300_000, minHistoryMs: 180_000, exitWindowMs: 600_000, earnFirst: true },
+      aggressive: { windowMs: 240_000, minHistoryMs: 180_000, exitWindowMs: 480_000, earnFirst: true },
+    };
+    expect(loadConfig({ PACE: "fast" })).toMatchObject({ pollIntervalMs: 60_000, paces: fast });
+    expect(loadConfig({ DEFAULT_PACE: "fast" }).paces).toEqual(fast);
+    expect(loadConfig({ PACE: "fast", EARN_FIRST: "false" }).paces.balanced).toEqual({ ...fast.balanced, earnFirst: false });
+    expect(loadConfig({ EARN_FIRST: "true" }).paces.aggressive.earnFirst).toBe(true);
+    expect(() => loadConfig({ EARN_FIRST: "yes" })).toThrow(/EARN_FIRST/);
     expect(loadConfig({ DEFAULT_PACE: "fast", PACE: "normal" }).pollIntervalMs).toBe(300_000);
-    expect(loadConfig({ PACE: "fast", POLL_INTERVAL: "30s", EXIT_WINDOW: "20m" })).toMatchObject({ pollIntervalMs: 30_000, pace: { ...fast, exitWindowMs: 1_200_000 } });
+    expect(loadConfig({ PACE: "fast", POLL_INTERVAL: "30s", EXIT_WINDOW: "30m" })).toMatchObject({
+      pollIntervalMs: 30_000,
+      paces: { conservative: { exitWindowMs: 1_800_000 }, balanced: { ...fast.balanced, exitWindowMs: 1_800_000 }, aggressive: { exitWindowMs: 1_800_000 } },
+    });
     expect(() => loadConfig({ PACE: "ludicrous" })).toThrow(/normal or fast/);
     expect(() => loadConfig({ PACE: "fast", WINDOW: "soon" })).toThrow(/WINDOW: /);
   });
@@ -96,7 +110,7 @@ describe("readConnection", () => {
     expect(blockfrost.dbPath).toBe("./porcini-preprod.sqlite");
     expect(blockfrost.minPoolLovelace).toBe(10_000_000_000n);
     // The fast pace that `just dev` and `just report` ask for is the devnet's
-    expect(loadConfig({ ...env, INDEXER_URL: "", DEFAULT_PACE: "fast" }).pace).toEqual(blockfrost.pace);
+    expect(loadConfig({ ...env, INDEXER_URL: "", DEFAULT_PACE: "fast" }).paces).toEqual(blockfrost.paces);
 
     writeFileSync(shared, "CARDANO_NETWORK=preprod\nINDEXER_URL=\n");
     const demeter = loadConfig({ FUNGI_FI_DIR: dir, DEMETER_API_KEY: "dmtr" });

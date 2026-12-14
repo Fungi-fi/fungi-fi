@@ -22,7 +22,8 @@ import {
   type Valuation,
   type VaultState,
 } from "./vault.js";
-import { DEFAULT_WINDOW_MS, type YieldResult } from "./yield.js";
+import { DEFAULT_STRATEGY, STRATEGIES, type StrategyId } from "./strategies.js";
+import { DEFAULT_WINDOW_MS, type Fall, type YieldResult } from "./yield.js";
 
 export type DecisionSettings = StrategySettings & {
   /**
@@ -34,20 +35,22 @@ export type DecisionSettings = StrategySettings & {
   fillMarginBps: bigint;
   /** A waiting order is cancelled after this. */
   stuckAfterMs: bigint;
+  /** Only sell a position by choice once its fees have paid for the orders (config.ts, EARN_FIRST). */
+  earnFirst: boolean;
 };
 
-export const DEFAULT_DECISION_SETTINGS: DecisionSettings = {
-  ...DEFAULT_SETTINGS,
-  exitWindowMs: 7 * DEFAULT_WINDOW_MS,
-  fillMarginBps: 20n,
-  stuckAfterMs: 600_000n,
-};
+/** The same for every strategy. */
+const EXECUTION = { fillMarginBps: 20n, stuckAfterMs: 600_000n };
 
-/** The decision's settings for how long Porcini looks before it acts (config.ts). */
-export const settingsFor = (pace: Pick<DecisionSettings, "minHistoryMs" | "exitWindowMs">): DecisionSettings => ({
-  ...DEFAULT_DECISION_SETTINGS,
+export const DEFAULT_DECISION_SETTINGS: DecisionSettings = { ...DEFAULT_SETTINGS, ...EXECUTION, exitWindowMs: 7 * DEFAULT_WINDOW_MS, earnFirst: false };
+
+/** A strategy's settings, for how long Porcini looks before it acts (config.ts). */
+export const settingsFor = (pace: Pick<DecisionSettings, "minHistoryMs" | "exitWindowMs" | "earnFirst">, id: StrategyId = DEFAULT_STRATEGY): DecisionSettings => ({
+  ...STRATEGIES[id].settings,
+  ...EXECUTION,
   minHistoryMs: pace.minHistoryMs,
   exitWindowMs: pace.exitWindowMs,
+  earnFirst: pace.earnFirst,
 });
 
 /** One order for Minswap: `just vault send <type>`, with the pool's index in the params. */
@@ -89,6 +92,12 @@ export type DecisionInput = {
   /** Yields to enter a pool on, and the ones over `exitWindowMs` to leave it on. */
   yields: readonly YieldResult[];
   exitYields: readonly YieldResult[];
+  /** How far each pool's token is under its high over `exitWindowMs`, by pool id. For the token stop. */
+  falls?: ReadonlyMap<string, Fall>;
+  /** How often the vault entered each pool within the last year, by pool id. */
+  entries?: ReadonlyMap<string, number>;
+  /** Lovelace of fees that the vault's liquidity has earned in each pool, by pool id. For `earnFirst`. */
+  earned?: ReadonlyMap<string, bigint>;
   /** POSIX ms. */
   now: bigint;
 };
@@ -190,8 +199,8 @@ export function decide(input: DecisionInput, s: DecisionSettings = DEFAULT_DECIS
   const listed = new Map([...fresh.values()].map((p) => [p.config.poolId, p]));
   const ofVault = (ys: readonly YieldResult[]) => ys.filter((y) => listed.has(y.ok ? y.yield.poolId : y.poolId));
   const leaveSettings: StrategySettings = { ...s, minHistoryMs: s.exitWindowMs / 2 };
-  const toLeave = rankPools(ofVault(input.exitYields), leaveSettings);
-  const toEnter = agreeing(rankPools(ofVault(input.yields), s), toLeave, leaveSettings.minHistoryMs);
+  const toLeave = rankPools(ofVault(input.exitYields), leaveSettings, input.falls);
+  const toEnter = agreeing(rankPools(ofVault(input.yields), s, input.falls), toLeave, leaveSettings.minHistoryMs);
 
   const canTrade = s.maxBatcherFee + s.outputAda <= params.maxDexFee;
 
@@ -213,8 +222,8 @@ export function decide(input: DecisionInput, s: DecisionSettings = DEFAULT_DECIS
 
   if (!canTrade) return idle(`an order's overhead is over the vault's max_dex_fee, ${ada(params.maxDexFee)}`);
 
-  const refuse = refusal(v, listed, s);
-  const leaving = leave(v, worth, listed, toLeave, toEnter, refuse, leaveSettings, s, notes);
+  const refuse = refusal(v, listed, s, input.entries ?? new Map());
+  const leaving = leave(v, worth, listed, toLeave, toEnter, refuse, s.earnFirst ? (input.earned ?? new Map()) : undefined, leaveSettings, s, notes);
   if (leaving.length > 0) return result("send", `${leaving.length} position(s) to leave`, leaving.map((t) => t.pool), leaving);
 
   const entering = invest(v, worth, listed, toEnter, refuse, s, notes);
@@ -240,9 +249,12 @@ function agreeing(short: readonly Ranked[], long: readonly Ranked[], minHistoryM
 }
 
 /** Why the vault wouldn't take a deposit in a pool, or wouldn't let it out again. */
-const refusal = (v: VaultState, listed: ReadonlyMap<string, PricedPool>, s: DecisionSettings) => (pool: Pool, quote: DepositQuote): string | undefined => {
+const refusal = (v: VaultState, listed: ReadonlyMap<string, PricedPool>, s: DecisionSettings, entries: ReadonlyMap<string, number>) => (pool: Pool, quote: DepositQuote): string | undefined => {
   const p = listed.get(pool.poolId)!;
   if (!p.config.active) return "it isn't active in the vault's params";
+  const entered = entries.get(pool.poolId) ?? 0;
+  // Adding to a position isn't another round trip
+  if (s.maxEntriesPerYear !== null && entered >= s.maxEntriesPerYear && lpHeld(v, p) === 0n) return `the vault entered it ${entered} times within a year, and the limit is ${s.maxEntriesPerYear}`;
   if (!passes(quote.expectedLp, minLpFloor(quote.amountA, pool, p.price, v.params.maxSlippage), s)) return "the deposit would lose more than the vault's max_slippage";
   const out = largestZapOut(p, quote.expectedLp, v, s);
   if (out < quote.expectedLp && fairValue(out, pool, p.price) < leastPart(s)) return "the vault's max_slippage wouldn't let the position out again";
@@ -252,6 +264,9 @@ type Refusal = ReturnType<typeof refusal>;
 
 /** How many orders the vault's ADA can carry: each takes its overhead along. */
 const affordable = (cash: bigint, s: DecisionSettings) => Number(max(cash - MIN_VAULT_ADA, 0n) / (s.maxBatcherFee + s.outputAda));
+
+/** Each pool's `max_weight` in the vault's params. */
+const weightOf = (listed: ReadonlyMap<string, PricedPool>) => (poolId: string) => toBps(listed.get(poolId)!.config.maxWeight);
 
 const lpHeld = (v: VaultState, p: PricedPool) => v.value[p.config.lpUnit] ?? 0n;
 
@@ -313,6 +328,7 @@ function leave(
   toLeave: readonly Ranked[],
   toEnter: readonly Ranked[],
   refuse: Refusal,
+  earned: ReadonlyMap<string, bigint> | undefined,
   leaveSettings: StrategySettings,
   s: DecisionSettings,
   notes: string[],
@@ -321,7 +337,7 @@ function leave(
   const known = new Set(toLeave.filter((r) => r.eligible).map((r) => r.poolId));
   const targets = toEnter.filter((r) => known.has(r.poolId) && listed.get(r.poolId)!.config.active);
   const positions = [...listed.values()].flatMap((p) => (lpHeld(v, p) > 0n ? [{ poolId: p.config.poolId, lp: lpHeld(v, p) }] : []));
-  const { actions, decisions } = rebalance(positions, [...toLeave], leaveSettings, worth.cash, { targets, refuse });
+  const { actions, decisions } = rebalance(positions, [...toLeave], leaveSettings, worth.cash, { targets, weightBps: weightOf(listed), refuse, earned });
   const wanted = new Map(actions.flatMap((a) => (a.kind === "zap-out" ? [[a.poolId, a.quote.lp] as const] : [])));
   const orders = affordable(worth.cash, s);
   const trades: Trade[] = [];
@@ -363,7 +379,7 @@ function invest(
     existing,
     vaultNav: min(worth.nav, datum.nav),
     reserve,
-    weightBps: (poolId) => toBps(listed.get(poolId)!.config.maxWeight),
+    weightBps: weightOf(listed),
     refuse,
   });
   for (const r of ranked) if (!r.eligible) notes.push(`pool ${listed.get(r.poolId)!.index}: not for new ADA, ${r.reasons.join("; ")}`);

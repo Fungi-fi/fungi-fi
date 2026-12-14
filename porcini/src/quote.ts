@@ -14,6 +14,7 @@ import {
   depositAmount,
   depositSwapQuantity,
   floorDiv,
+  growthIndex,
   withdrawAmount,
   withSlippage,
   zapOutAmount,
@@ -236,4 +237,11 @@ export function positionValue(pool: Pool, lp: bigint): PositionValue {
     valueA: amountA + floorDiv(amountB * pool.reserveA, pool.reserveB),
     share: Number(lp) / Number(pool.totalLiquidity),
   };
+}
+
+/** The part of `lp`'s value now that fees added since the growth index was `since` (`growthIndex`). Never negative. */
+export function feesSince(pool: Pool, lp: bigint, since: bigint): bigint {
+  const value = positionValue(pool, lp).valueA;
+  const earned = value - floorDiv(value * since, growthIndex(pool));
+  return earned > 0n ? earned : 0n;
 }

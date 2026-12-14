@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 
 import { config as loadDotenv, parse as parseDotenv } from "dotenv";
 
+import { STRATEGIES, STRATEGY_IDS, type StrategyId } from "./strategies.js";
 import { parseWindow } from "./yield.js";
 
 /** Polls closer together than this would just hammer the indexer. */
@@ -44,18 +45,20 @@ export type Pace = {
   minHistoryMs: number;
   /** A position is left on its yield over this, once half of it is known. */
   exitWindowMs: number;
+  /** A position is only left by choice once its fees have paid for the orders. */
+  earnFirst: boolean;
 };
 
-/** Settings by `PACE`. Each can be changed by itself. */
-export const PACES = {
-  normal: { POLL_INTERVAL: "5m", WINDOW: "24h", MIN_HISTORY: "1h", EXIT_WINDOW: "7d" },
-  /** For tests with the trading simulator: minutes instead of days. Much too nervous for real pools. */
-  fast: { POLL_INTERVAL: "1m", WINDOW: "5m", MIN_HISTORY: "3m", EXIT_WINDOW: "10m" },
-} as const;
+/** The time between polls by `PACE`. The rest of a pace is each strategy's own (strategies.ts). */
+const POLL_INTERVALS = { normal: "5m", fast: "1m" } as const;
+type PaceName = keyof typeof POLL_INTERVALS;
+/** At the fast pace, minutes of noise would otherwise move a position back and forth. */
+const EARN_FIRST = { normal: false, fast: true } as const;
 
 export type Config = {
   pollIntervalMs: number;
-  pace: Pace;
+  /** By strategy. WINDOW, MIN_HISTORY, EXIT_WINDOW and EARN_FIRST change those of all three. */
+  paces: Record<StrategyId, Pace>;
   port: number;
   /** The address to listen on. The keeper acts on what is served, and nothing here asks who is there. */
   host: string;
@@ -130,26 +133,33 @@ function build(env: Record<string, string | undefined>): Config {
   const preprod = preprodOf(env, projectDir);
   // `just dev` and `just report` set the second, for the devnet
   const named = blank(env.PACE) ?? (preprod ? undefined : blank(env.DEFAULT_PACE)) ?? "normal";
-  if (!Object.hasOwn(PACES, named)) throw new Error(`PACE "${named}" is unknown: use ${Object.keys(PACES).join(" or ")}`);
-  const defaults = PACES[named as keyof typeof PACES];
-  const duration = (name: "WINDOW" | "MIN_HISTORY" | "EXIT_WINDOW") => {
-    try {
-      return parseWindow(blank(env[name]) ?? defaults[name]);
-    } catch (e) {
-      throw new Error(`${name}: ${(e as Error).message}`);
+  if (!Object.hasOwn(POLL_INTERVALS, named)) throw new Error(`PACE "${named}" is unknown: use ${Object.keys(POLL_INTERVALS).join(" or ")}`);
+  const pollIntervalMs = parseInterval(blank(env.POLL_INTERVAL) ?? POLL_INTERVALS[named as PaceName]);
+  const earn = blank(env.EARN_FIRST);
+  if (earn !== undefined && earn !== "true" && earn !== "false") throw new Error(`EARN_FIRST "${earn}" is neither true nor false`);
+  const earnFirst = earn === undefined ? EARN_FIRST[named as PaceName] : earn === "true";
+  const paceOf = (id: StrategyId): Pace => {
+    const defaults = STRATEGIES[id].pace[named as PaceName];
+    const duration = (name: keyof typeof defaults) => {
+      try {
+        return parseWindow(blank(env[name]) ?? defaults[name]);
+      } catch (e) {
+        throw new Error(`${name}: ${(e as Error).message}`);
+      }
+    };
+    const pace = { windowMs: duration("WINDOW"), minHistoryMs: duration("MIN_HISTORY"), exitWindowMs: duration("EXIT_WINDOW"), earnFirst };
+    // A yield goes back to the first snapshot in its window, up to one interval after it starts
+    for (const [what, needs, window] of [["MIN_HISTORY", pace.minHistoryMs, pace.windowMs], ["half of EXIT_WINDOW", pace.exitWindowMs / 2, pace.exitWindowMs]] as const) {
+      if (needs > window - pollIntervalMs) throw new Error(`with a poll every ${pollIntervalMs / 1000}s, a window of ${window / 1000}s never has the ${needs / 1000}s of history that ${what} asks for (the ${id} strategy)`);
     }
+    return pace;
   };
-  const pollIntervalMs = parseInterval(blank(env.POLL_INTERVAL) ?? defaults.POLL_INTERVAL);
-  const pace = { windowMs: duration("WINDOW"), minHistoryMs: duration("MIN_HISTORY"), exitWindowMs: duration("EXIT_WINDOW") };
-  // A yield goes back to the first snapshot in its window, up to one interval after it starts
-  for (const [what, needs, window] of [["MIN_HISTORY", pace.minHistoryMs, pace.windowMs], ["half of EXIT_WINDOW", pace.exitWindowMs / 2, pace.exitWindowMs]] as const) {
-    if (needs > window - pollIntervalMs) throw new Error(`with a poll every ${pollIntervalMs / 1000}s, a window of ${window / 1000}s never has the ${needs / 1000}s of history that ${what} asks for`);
-  }
+  const paces = Object.fromEntries(STRATEGY_IDS.map((id) => [id, paceOf(id)])) as Config["paces"];
   const minPool = blank(env.MIN_POOL_ADA) ?? (preprod ? PREPROD_MIN_POOL_ADA : "0");
   if (!/^\d+$/.test(minPool)) throw new Error(`MIN_POOL_ADA "${minPool}" is not a whole number of ADA`);
   return {
     pollIntervalMs,
-    pace,
+    paces,
     port,
     host: blank(env.LISTEN_HOST) ?? "127.0.0.1",
     projectDir,

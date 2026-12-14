@@ -2,19 +2,23 @@
 // are read again for each one, and only the yields come from the stored snapshots.
 import { createProviderClient, type ProviderClient } from "./chain.js";
 import { networkOf, readConnection, whyNoConnection, type Config, type Connection, type Network } from "./config.js";
-import { rowOf, type PoolRow, type Store } from "./db.js";
+import { rowOf, type Held, type PoolRow, type Store } from "./db.js";
 import { decide, settingsFor, type Decision } from "./decide.js";
 import { loadDeployment, noDeployment } from "./deployment.js";
+import { YEAR_MS } from "./math.js";
 import { fetchPools, fetchPoolsOf } from "./pools.js";
-import { poolFromRow } from "./quote.js";
+import { poolFromRow, type Pool } from "./quote.js";
 import { fmtAda } from "./scorecard.js";
+import { DEFAULT_STRATEGY, STRATEGIES, type StrategyId } from "./strategies.js";
 import { pricePools, valueVault, type PricedPool, type Valuation, type VaultState } from "./vault.js";
-import { loadVaultRecord, NoVault, readVault } from "./vault-state.js";
-import { poolYield, type YieldResult } from "./yield.js";
+import { loadVaultRecord, NoVault, readVault, vaultCommand } from "./vault-state.js";
+import { fallFrom, poolYield, type Fall, type YieldResult } from "./yield.js";
 
 export type Advice = {
   at: string;
   network: Network;
+  /** Which of the vaults, and so which strategy. */
+  strategy: StrategyId;
   vault: VaultState;
   priced: Map<number, PricedPool>;
   /** Undefined if the vault can't be valued: `problem` says why. */
@@ -23,7 +27,7 @@ export type Advice = {
   decision: Decision;
 };
 
-export type AdviceOptions = { windowMs?: number; exitWindowMs?: number };
+export type AdviceOptions = { strategy?: StrategyId; windowMs?: number; exitWindowMs?: number };
 
 /** A pool's yield up to now, from the first snapshot in the window. */
 export function yieldUpTo(store: Pick<Store, "poolSince">, live: PoolRow, windowMs: number): YieldResult {
@@ -31,27 +35,46 @@ export function yieldUpTo(store: Pick<Store, "poolSince">, live: PoolRow, window
   return poolYield(first ? [first, live] : [live], windowMs);
 }
 
+/** How far each of these pools' tokens is under its high within the window, by pool id. */
+export function fallsUpTo(store: Pick<Store, "pricesSince">, live: readonly PoolRow[], windowMs: number): Map<string, Fall> {
+  const falls = live.flatMap((r) => {
+    const fall = fallFrom(store.pricesSince(r.poolId, new Date(Date.parse(r.takenAt) - windowMs)), Number(r.reserveA) / Number(r.reserveB));
+    return fall ? [[r.poolId, fall] as const] : [];
+  });
+  return new Map(falls);
+}
+
+/** The liquidity that the vault has in each pool, also if it's on its way out: it may come back. */
+const heldBy = (v: VaultState, pools: ReadonlyMap<string, Pool>): Map<string, Held> =>
+  new Map(
+    v.params.pools.flatMap((p) => {
+      const lp = v.datum.pending.reduce((sum, o) => sum + (o.sent[p.lpUnit] ?? 0n), v.value[p.lpUnit] ?? 0n);
+      return lp > 0n ? [[p.poolId, { lp, pool: pools.get(p.poolId) }] as const] : [];
+    }),
+  );
+
 export function makeAdvisor(deps: {
-  config: Pick<Config, "projectDir" | "explicit" | "preprod" | "pace">;
-  store: Pick<Store, "poolSince">;
+  config: Pick<Config, "projectDir" | "explicit" | "preprod" | "paces">;
+  store: Pick<Store, "poolSince" | "pricesSince" | "recordStays">;
   connect?: (connection: Connection & { indexerUrl: string }) => Promise<Pick<ProviderClient, "getUtxos" | "getUtxosWithUnit">>;
 }): (o?: AdviceOptions) => Promise<Advice> {
   const { config, store } = deps;
   const connect = deps.connect ?? createProviderClient;
-  return async ({ windowMs = config.pace.windowMs, exitWindowMs = config.pace.exitWindowMs } = {}) => {
+  return async ({ strategy = DEFAULT_STRATEGY, windowMs = config.paces[strategy].windowMs, exitWindowMs = config.paces[strategy].exitWindowMs } = {}) => {
     const network = networkOf(config);
     const conn = readConnection(config);
     const { indexerUrl } = conn;
     if (!indexerUrl) throw new NoVault(whyNoConnection(config));
     const deployment = loadDeployment(config.projectDir, network);
     if (!deployment) throw new NoVault(noDeployment(config.projectDir, network));
-    const record = loadVaultRecord(config.projectDir, network);
-    if (!record) throw new NoVault(network === "preprod" ? "there is no vault on preprod yet (off-chain/preprod.md)" : 'there is no vault on this devnet yet: run "just -f off-chain/Justfile vault setup"');
+    const record = loadVaultRecord(config.projectDir, network, strategy);
+    const { label } = STRATEGIES[strategy];
+    if (!record) throw new NoVault(`there is no ${label} vault on ${network === "preprod" ? "preprod yet (off-chain/preprod.md)" : `this devnet yet: run "${vaultCommand("setup", strategy)}"`}`);
 
     const client = await connect({ ...conn, indexerUrl });
     const now = new Date();
     const vault = await readVault(client, record);
-    if (!vault) throw new NoVault(`the vault of vault.json isn't on ${network === "devnet" ? 'this chain (was the devnet reset?): run "just -f off-chain/Justfile vault setup"' : network}`);
+    if (!vault) throw new NoVault(`the ${label} vault that is on record isn't on ${network === "devnet" ? `this chain (was the devnet reset?): run "${vaultCommand("setup", strategy)}"` : network}`);
     // Nothing is decided about pools that the vault doesn't list
     const { pools } = await (network === "devnet" ? fetchPools(client, deployment) : fetchPoolsOf(client, deployment, vault.params.pools.map((c) => c.lpUnit)));
 
@@ -66,25 +89,31 @@ export function makeAdvisor(deps: {
     } catch (e) {
       problem = `the vault can't be valued: ${(e as Error).message}`;
     }
+    const settings = settingsFor({ ...config.paces[strategy], exitWindowMs }, strategy);
+    const { entries, earned } = store.recordStays(record.vaultToken, heldBy(vault, byId), now, new Date(now.getTime() - Number(YEAR_MS)));
     const decision = decide(
       {
         vault,
         pools: byId,
         yields: rows.map((r) => yieldUpTo(store, r, windowMs)),
         exitYields: rows.map((r) => yieldUpTo(store, r, exitWindowMs)),
+        falls: settings.maxFall === null ? undefined : fallsUpTo(store, rows, exitWindowMs),
+        entries,
+        earned,
         now: at,
       },
-      settingsFor({ ...config.pace, exitWindowMs }),
+      settings,
     );
-    return { at: now.toISOString(), network, vault, priced, worth, problem, decision };
+    return { at: now.toISOString(), network, strategy, vault, priced, worth, problem, decision };
   };
 }
 
 /** The vault as the API serves it. */
-export function describeVault({ at, network, vault: v, priced, worth, problem }: Advice) {
+export function describeVault({ at, network, strategy, vault: v, priced, worth, problem }: Advice) {
   return {
     at,
     network,
+    strategy,
     ref: v.ref,
     nav: worth?.nav ?? null,
     problem: problem ?? null,

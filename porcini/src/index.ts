@@ -6,24 +6,29 @@ import { Store } from "./db.js";
 import { Poller } from "./poller.js";
 import { startServer } from "./server.js";
 import { errorMessage, makeSnapshotTask } from "./snapshot.js";
+import { DEFAULT_STRATEGY, STRATEGY_IDS, type StrategyId } from "./strategies.js";
+import { loadVaultRecord } from "./vault-state.js";
 
 const config = loadConfig();
 const store = new Store(config.dbPath);
 const advise = makeAdvisor({ config, store });
 const snapshot = makeSnapshotTask({ config, store });
 
-/** Say what the vault's manager should do, when it changes. */
-let lastAdvice = "";
+/** Say what each vault's manager should do, when it changes. Those that aren't set up have none. */
+const lastAdvice = new Map<StrategyId, string>();
 async function logAdvice() {
-  let advice: string;
-  try {
-    const { action, reason } = (await advise()).decision;
-    advice = `${action}: ${reason}`;
-  } catch (e) {
-    advice = errorMessage(e);
+  for (const strategy of STRATEGY_IDS) {
+    let advice: string;
+    try {
+      if (strategy !== DEFAULT_STRATEGY && !loadVaultRecord(config.projectDir, networkOf(config), strategy)) continue;
+      const { action, reason } = (await advise({ strategy })).decision;
+      advice = `${action}: ${reason}`;
+    } catch (e) {
+      advice = errorMessage(e);
+    }
+    if (advice !== lastAdvice.get(strategy)) console.log(`[porcini] ${strategy} vault: ${advice}`);
+    lastAdvice.set(strategy, advice);
   }
-  if (advice !== lastAdvice) console.log(`[porcini] vault: ${advice}`);
-  lastAdvice = advice;
 }
 
 const poller = new Poller(async () => {

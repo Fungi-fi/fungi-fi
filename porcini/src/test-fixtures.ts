@@ -65,8 +65,8 @@ export function row(p: Pool, takenAt: string, snapshotId = 1): PoolRow {
   };
 }
 
-/** The pace of real pools, as config.ts has it. */
-export const NORMAL = loadConfig({}).pace;
+/** The paces for real pools, as config.ts has them. */
+export const NORMAL = loadConfig({}).paces;
 
 /** A vault on two pools like the devnet's, `bigPool("01")` (0) and `bigPool("02")` (1), with only ADA. */
 export function vaultOf(over: Omit<Partial<VaultState>, "params" | "datum"> & { params?: Partial<VaultParams>; datum?: Partial<VaultDatum> } = {}): VaultState {

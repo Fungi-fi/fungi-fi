@@ -1,8 +1,8 @@
 // Plain-text reports from Porcini's database: no server needed.
 //
-//   npx tsx src/report-cli.ts backtest --ada 10000 --since 1h [--window 1h]
+//   npx tsx src/report-cli.ts backtest --ada 10000 --since 1h [--strategy conservative|balanced|aggressive|all] [--window 1h]
 //   npx tsx src/report-cli.ts position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
-//   npx tsx src/report-cli.ts vault [--window 24h] [--exit-window 7d]   (what its manager should do now, and why)
+//   npx tsx src/report-cli.ts vault [--vault conservative|balanced|aggressive] [--window 24h] [--exit-window 7d]   (what its manager should do now, and why)
 //   npx tsx src/report-cli.ts pools                      (pool ids, with their tokens and depth)
 //
 // Reads DB_PATH (default ./porcini.sqlite, as the server writes it). `vault` also reads the chain.
@@ -13,6 +13,7 @@ import { settingsFor } from "./decide.js";
 import { poolFromRow } from "./quote.js";
 import { backtest, fmtAda, parseSince, positionReport } from "./scorecard.js";
 import { entryRow } from "./server.js";
+import { DEFAULT_STRATEGY, isStrategyId, STRATEGIES, STRATEGY_IDS, type StrategyId } from "./strategies.js";
 import { parseWindow } from "./yield.js";
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -26,9 +27,13 @@ const need = (name: string) => {
   return v!;
 };
 function fail(msg: string): never {
-  console.error(`error: ${msg}\n\nusage:\n  report backtest --ada 10000 --since 1h [--window 1h]\n  report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>\n  report vault [--window 24h] [--exit-window 7d]\n  report pools`);
+  console.error(`error: ${msg}\n\nusage:\n  report backtest --ada 10000 --since 1h [--strategy <id>|all] [--window 1h]\n  report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>\n  report vault [--vault <id>] [--window 24h] [--exit-window 7d]\n  report pools\n\n<id> is ${STRATEGY_IDS.join(", ")}`);
   process.exit(1);
 }
+const strategyOf = (raw: string | undefined): StrategyId => {
+  const id = raw ?? DEFAULT_STRATEGY;
+  return isStrategyId(id) ? id : fail(`unknown strategy ${id}`);
+};
 const table = (rows: Record<string, string>) => {
   const w = Math.max(...Object.keys(rows).map((k) => k.length));
   for (const [k, v] of Object.entries(rows)) console.log(`  ${k.padEnd(w)}  ${v}`);
@@ -41,10 +46,11 @@ try {
   if (!latest.snapshot) fail("no snapshots yet: start Porcini (just -f porcini/Justfile dev) and let it poll");
 
   if (cmd === "vault") {
-    const windowMs = parseWindow(flag("window") ?? null, config.pace.windowMs);
-    const exitWindowMs = parseWindow(flag("exit-window") ?? null, config.pace.exitWindowMs);
-    const a = await makeAdvisor({ config, store })({ windowMs, exitWindowMs });
-    console.log(`The vault, at ${a.at}:\n`);
+    const strategy = strategyOf(flag("vault"));
+    const windowMs = parseWindow(flag("window") ?? null, config.paces[strategy].windowMs);
+    const exitWindowMs = parseWindow(flag("exit-window") ?? null, config.paces[strategy].exitWindowMs);
+    const a = await makeAdvisor({ config, store })({ strategy, windowMs, exitWindowMs });
+    console.log(`The ${STRATEGIES[strategy].label} vault, at ${a.at}:\n`);
     table({
       NAV: a.worth ? `${fmtAda(a.worth.nav)} ADA` : a.problem!,
       ADA: fmtAda(a.vault.value.lovelace ?? 0n),
@@ -61,23 +67,23 @@ try {
     }
   } else if (cmd === "backtest") {
     const since = parseSince(need("since"));
-    const b = backtest(
-      new Map(latest.pools.map((p) => [p.poolId, store.poolHistory(p.poolId, 5000)])),
-      BigInt(need("ada")) * 1_000_000n,
-      since,
-      parseWindow(flag("window") ?? null, config.pace.windowMs),
-      settingsFor(config.pace),
-    );
-    console.log(`Backtest: had we followed Porcini's advice at ${b.since}, by ${b.now}:\n`);
-    table(b.summary);
-    for (const p of b.positions) {
-      console.log(`\n  pool ${p.poolId.slice(0, 16)}…`);
-      table(Object.fromEntries(Object.entries(p.summary).map(([k, v]) => [`  ${k}`, v])));
+    const capital = BigInt(need("ada")) * 1_000_000n;
+    const rows = new Map(latest.pools.map((p) => [p.poolId, store.poolHistory(p.poolId, 5000)]));
+    for (const id of flag("strategy") === "all" ? STRATEGY_IDS : [strategyOf(flag("strategy"))]) {
+      const s = settingsFor(config.paces[id], id);
+      const b = backtest(rows, capital, since, parseWindow(flag("window") ?? null, config.paces[id].windowMs), s, s.exitWindowMs);
+      console.log(`\n${STRATEGIES[id].label}: had we followed its advice at ${b.since}, by ${b.now}:\n`);
+      table(b.summary);
+      for (const p of b.positions) {
+        console.log(`\n  pool ${p.poolId.slice(0, 16)}…`);
+        table(Object.fromEntries(Object.entries(p.summary).map(([k, v]) => [`  ${k}`, v])));
+      }
+      if (b.skipped.length) {
+        console.log("\n  not used:");
+        for (const x of b.skipped) console.log(`    ${x.poolId.slice(0, 16)}…  ${x.reason}`);
+      }
     }
-    if (b.skipped.length) {
-      console.log("\n  not used:");
-      for (const s of b.skipped) console.log(`    ${s.poolId.slice(0, 16)}…  ${s.reason}`);
-    }
+    console.log("\nEvery stored pool could be used, not only those of the vaults.");
   } else if (cmd === "position") {
     const id = need("pool").toLowerCase();
     const now = latest.pools.find((p) => p.poolId === id || p.lpUnit === id);

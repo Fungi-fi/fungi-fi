@@ -25,8 +25,9 @@ test: _install
 # Wait for the devnet (`just -f devnet/Justfile dev`, in another terminal) to be
 # up and producing blocks, then start the server. Long-running: Ctrl-C to stop.
 #
-# It decides at a fast pace: a poll every minute, pools entered on their last 5 minutes
-# and left on their last 10. PACE=normal, here or in .env, gives that of real pools.
+# It decides at a fast pace: a poll every minute, and minutes instead of days for each
+# strategy. A position stays until its fees have paid for moving it, unless EARN_FIRST=false
+# (spec/porcini.md). PACE=normal, here or in .env, gives that of real pools.
 dev: _install
     @node scripts/wait-for-devnet.mjs
     DEFAULT_PACE=fast npm run --silent start
@@ -43,8 +44,8 @@ preprod: _install
 
 # Plain-text reports from the database (spec/porcini.md, "Scorecard and backtest"):
 #   just -f porcini/Justfile report pools
-#   just -f porcini/Justfile report vault [--window 24h] [--exit-window 7d]   (what its manager should do now)
-#   just -f porcini/Justfile report backtest --ada 10000 --since 1h [--window 1h]
+#   just -f porcini/Justfile report vault [--vault conservative|balanced|aggressive] [--window 24h] [--exit-window 7d]   (what its manager should do now)
+#   just -f porcini/Justfile report backtest --ada 10000 --since 1h [--strategy conservative|balanced|aggressive|all] [--window 1h]
 #   just -f porcini/Justfile report position --pool <poolId> --lp <n> --deposited <lovelace> --since <ISO time | 30m>
 report *args: _install
     @DEFAULT_PACE=fast npx tsx src/report-cli.ts {{args}}
