@@ -1,10 +1,15 @@
 // The vault, trading on Minswap: on the devnet, or on preprod (spec/vault.md).
 //
-//   npx tsx vault/cli.ts <command> …   (from off-chain/; or `just vault …`)
+//   npx tsx vault/cli.ts <command> … [--vault conservative|balanced|aggressive]
+//                                         (from off-chain/; or `just vault …`)
+//
+// There can be three vaults, one for each strategy (vaults.ts). A command is about the
+// balanced one, unless --vault names another. The keeper follows all that there are.
 //
 // Setup, once for each chain (it goes on where it stopped, and after a new build of the
 // contracts it upgrades the vault, if only the scripts that run it have changed):
-//   setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes N] [--new]
+//   setup [--pools TKN0,TKN1] [--stakes TKN4,TKN5] [--ada 1000] [--escape-minutes N] [--new]
+//         --stakes: pools of less trusted tokens, with a lower limit (aggressive only)
 //
 // Everything at once, with a check after each step:
 //   flow [--pool TKN0] [--deposit 500] [--ada 200] [--account 5]
@@ -18,8 +23,9 @@
 //   cancel                                cancel the vault's orders on Minswap
 //   settle                                value the vault, and fill users' orders
 //   params [--paused true|false] [--escape-minutes N]
-//   add-pools <TKNi> [<TKNj> …]           list more of Minswap's Ada pools, after those it has
-//   keeper [--porcini http://127.0.0.1:3000] [--every 15] [--yes]
+//   add-pools <TKNi> [<TKNj> …] [--stakes <TKNk>,…]
+//                                         list more of Minswap's Ada pools, after those it has
+//   keeper [--porcini http://127.0.0.1:3000] [--every 60] [--yes]
 //                                         do what Porcini decides, and ask before each transaction
 //                                         (--yes: agree to all of them, without anyone there)
 //   scenario [deposit] [invest] [withdraw] [runaway] [return]   (all, in this order)
@@ -58,7 +64,7 @@ import { protocolAccount } from "../minswap/script-owner.js";
 import { loadLedger, loadProjectBlueprint, loadTokenConfig, PROJECT_BLUEPRINT } from "../minswap/test-tokens.js";
 import { findPool, signAndSubmitTx } from "../minswap/txs.js";
 import { latestBlockTimeMs, topupOnDevnet } from "../src/node.js";
-import { defaultParams } from "./config.js";
+import { defaultParams, percent } from "./config.js";
 import type { ParamsDatum, Rational } from "./data.js";
 import { runFlow } from "./flow.js";
 import { parseDecision, reasonsOf, runKeeper, type Answer } from "./keeper.js";
@@ -78,6 +84,7 @@ import {
   type Submit,
 } from "./session.js";
 import { deskAddress, readVault, refOf, runsWith } from "./txs.js";
+import { DEFAULT_VAULT, isVaultId, recordName, VAULT_IDS, VAULTS, type VaultId } from "./vaults.js";
 
 type Wallet = Client.SigningClient;
 
@@ -126,7 +133,9 @@ const { flag, has } = argParser(argv);
 const dryRunFlag = has("dry-run");
 const submitFlag = has("submit");
 const opts = {
+  vault: flag("vault"),
   pools: flag("pools"),
+  stakes: flag("stakes"),
   pool: flag("pool"),
   ada: flag("ada"),
   deposit: flag("deposit"),
@@ -149,6 +158,16 @@ const [command, ...rest] = argv;
 if (!(COMMANDS as readonly string[]).includes(command ?? "")) usage(command && `unknown command "${command}"`);
 const unknown = rest.find((a) => a.startsWith("--"));
 if (unknown) usage(`unknown option ${unknown}`);
+if (process.argv.at(-1) === "--vault") usage("--vault needs a name");
+if (opts.vault !== undefined && !isVaultId(opts.vault)) usage(`unknown vault "${opts.vault}": they are ${VAULT_IDS.join(", ")}`);
+/** The vault that the command is about. */
+const vaultId = (opts.vault as VaultId | undefined) ?? DEFAULT_VAULT;
+const plan = VAULTS[vaultId];
+if (opts.stakes !== undefined && command !== "setup" && command !== "add-pools") usage("--stakes is for setup and add-pools");
+if (opts.stakes !== undefined && !plan.stakes) usage(`the ${plan.label} vault has no small stakes: --stakes is for --vault aggressive`);
+const stakeLabels = opts.stakes?.split(",") ?? [];
+/** How to run a command for a vault. */
+const just = (x: string, id: VaultId = vaultId) => `just vault ${x}${id === DEFAULT_VAULT ? "" : ` --vault ${id}`}`;
 if (opts.yes && command !== "keeper") usage("--yes is for the keeper");
 if (command !== "send" && command !== "scenario" && command !== "add-pools" && rest.length > (["deposit", "withdraw", "exit"].includes(command!) ? 1 : 0)) usage(`too many arguments: ${rest.join(" ")}`);
 
@@ -173,6 +192,7 @@ const accountArg = (s: string | undefined, otherwise: number) => {
 };
 
 const ada = (n: bigint) => `${n < 0n ? "-" : ""}${(n < 0n ? -n : n) / 1_000_000n}.${String((n < 0n ? -n : n) % 1_000_000n).padStart(6, "0")} ADA`;
+const percentOf = (r: Rational) => `${(Number(r.num) / Number(r.den)) * 100}%`;
 const line = (name: string, value: unknown) => console.log(`${name.padEnd(14)}${value}`);
 
 // ---------- the chain ----------
@@ -189,15 +209,15 @@ const dryRun = dryRunFlag || (!onDevnet && !submitFlag && command !== "keeper");
  */
 const PUBLIC_ESCAPE_TIMEOUT = 365n * 86_400_000n;
 const STATE_DIR = onDevnet ? DEVNET_DIR : deployedDir(network);
-const STATE = `${STATE_DIR}vault.json`;
+const stateFile = (id: VaultId) => `${STATE_DIR}${recordName(id)}`;
 const project = loadProjectBlueprint();
 if (!project) usage(`${PROJECT_BLUEPRINT} is missing: build the on-chain component first (just build)`);
 
 const manager = walletFor(protocolAccount());
-const loadState = (): State | undefined => (existsSync(STATE) ? (JSON.parse(readFileSync(STATE, "utf8")) as State) : undefined);
-const saveState = (s: State) => {
+const loadState = (id: VaultId = vaultId): State | undefined => (existsSync(stateFile(id)) ? (JSON.parse(readFileSync(stateFile(id), "utf8")) as State) : undefined);
+const saveState = (s: State, id: VaultId = vaultId) => {
   mkdirSync(STATE_DIR, { recursive: true });
-  writeFileSync(STATE, `${JSON.stringify(s, null, 2)}\n`);
+  writeFileSync(stateFile(id), `${JSON.stringify(s, null, 2)}\n`);
 };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -235,7 +255,8 @@ async function awaitPublic(tx: Transaction.Transaction, txHash: string, wallet: 
   if (env.provider.kind === "blockfrost" && env.provider.name === "Demeter") await sleep(20_000);
 }
 
-const submit: Submit = async (label, wallet, tx) => {
+/** Sends the transactions of a vault, and keeps a record of them. */
+const submitFor = (id: VaultId): Submit => async (label, wallet, tx) => {
   if (dryRun) {
     const r = receiptOf(label, "", Transaction.toCBORBytes(tx).length, tx);
     console.log(`${label}: fee ${ada(r.fee)}, ${r.size} bytes unsigned, ${r.mem} mem, ${r.steps} steps`);
@@ -251,8 +272,8 @@ const submit: Submit = async (label, wallet, tx) => {
   } else await awaitPublic(tx, txHash, wallet);
   const r = receiptOf(label, txHash, Transaction.toCBORBytes(tx).length, tx);
   console.log(`confirmed (fee ${ada(r.fee)}${r.mem > 0n ? `, ${r.mem} mem, ${r.steps} steps` : ""})`);
-  const state = loadState();
-  if (state) saveState({ ...state, txs: [...state.txs, { label, txHash, at: new Date().toISOString() }] });
+  const state = loadState(id);
+  if (state) saveState({ ...state, txs: [...state.txs, { label, txHash, at: new Date().toISOString() }] }, id);
   return r;
 };
 
@@ -275,13 +296,13 @@ const labelOf = (a: Asset) =>
 
 // ---------- setup ----------
 
-const config = async (seed: string): Promise<SessionConfig> => ({
+const config = async (seed: string, id: VaultId = vaultId): Promise<SessionConfig> => ({
   read,
   manager,
   scripts: deriveVault(project!, seed, networkId),
   d,
   minswapRefs: await fetchReferenceScripts(read, loaded, ["pool", "order", "poolBatching"]),
-  submit,
+  submit: submitFor(id),
   clock: () => BigInt(Date.now()),
   horizonMs,
   tip: onDevnet ? undefined : () => latestBlockTimeMs(env.provider),
@@ -307,6 +328,12 @@ async function topUp(wallet: Wallet, needed: bigint) {
   throw new Error("the faucet's Ada doesn't show after 30 s");
 }
 
+/** What nothing here can check (yieldStrategies.md, "Before a less trusted token is listed"). */
+function remindOfChecks(stakes: readonly string[]) {
+  if (onDevnet || stakes.length === 0) return;
+  console.log("Before you list a less trusted token, check by hand that nobody can mint more of it, and that no few wallets hold most of it or of the pool's liquidity.");
+}
+
 async function setup() {
   const seedAda = adaArg(opts.ada ?? "1000", "--ada");
   let state = opts.fresh ? undefined : loadState();
@@ -317,8 +344,12 @@ async function setup() {
     // Nothing on this chain: a first run, a devnet that was reset, rebuilt contracts, or
     // a genesis that failed. Any UTxO will do as the seed.
     if (!onDevnet && !opts.pools) usage("setup needs --pools <policyId>.<nameHex>,… here: the token of each Ada pool on Minswap");
-    const labels = (opts.pools ?? "TKN0,TKN1").split(",");
-    if (new Set(labels).size !== labels.length) usage("--pools has the same pool twice");
+    const core = opts.pools?.split(",") ?? [...plan.devnet.pools];
+    const stakes = opts.stakes !== undefined || opts.pools !== undefined ? stakeLabels : [...plan.devnet.stakes];
+    const labels = [...core, ...stakes];
+    if (new Set(labels).size !== labels.length) usage("--pools and --stakes have the same pool twice");
+    if (stakes.length > (plan.stakes?.atMost ?? 0)) usage(`the ${plan.label} vault can have ${plan.stakes?.atMost ?? 0} small stakes`);
+    remindOfChecks(stakes);
     const tokens = labels.map(tokenOf);
     const prices: Rational[] = [];
     for (const [i, token] of tokens.entries()) {
@@ -331,7 +362,7 @@ async function setup() {
       .filter((u) => u.scriptRef === undefined)
       .sort((a, b) => (Assets.lovelaceOf(a.assets) < Assets.lovelaceOf(b.assets) ? 1 : -1))[0]!;
     c = await config(refOf(seed));
-    const defaults = defaultParams({ scripts: c.scripts, d, treasury: await manager.address(), pools: tokens });
+    const defaults = defaultParams({ scripts: c.scripts, d, treasury: await manager.address(), pools: tokens.slice(0, core.length), stakes: tokens.slice(core.length), vault: vaultId });
     const escapeTimeout = opts.escape !== undefined ? scaled(opts.escape, 60_000n, "--escape-minutes") : onDevnet ? defaults.escapeTimeout : PUBLIC_ESCAPE_TIMEOUT;
     const params: ParamsDatum = { ...defaults, escapeTimeout };
     // Saved first: without the seed, a vault that was created couldn't be found again.
@@ -339,8 +370,8 @@ async function setup() {
     await createVault(c, seed, { params, seedAda, prices });
     live = true;
   } else {
-    console.log(`the vault is on this chain already (${STATE}); --new makes another one`);
-    if (opts.pools ?? opts.ada ?? opts.escape) console.log("its pools, Ada and params are left as they are");
+    console.log(`the ${plan.label} vault is on this chain already (${stateFile(vaultId)}); --new makes another one`);
+    if (opts.pools ?? opts.stakes ?? opts.ada ?? opts.escape) console.log("its pools, Ada and params are left as they are");
   }
 
   await publishVaultRefs(c!);
@@ -360,7 +391,7 @@ async function setup() {
 }
 
 /** Keep `onChain` right: a vault from before it was there has none, and an upgrade moves users' orders. */
-async function recordOnChain({ scripts }: SessionConfig) {
+async function recordOnChain({ scripts }: SessionConfig, id: VaultId) {
   const { addresses, tokens, shares } = scripts;
   const onChain: OnChain = {
     paramsAddress: Address.toBech32(addresses.params),
@@ -371,25 +402,26 @@ async function recordOnChain({ scripts }: SessionConfig) {
     vaultToken: unitOf(tokens.vault),
     shareToken: unitOf(shares),
   };
-  const state = loadState()!;
-  if (JSON.stringify(state.onChain) !== JSON.stringify(onChain)) saveState({ ...state, onChain });
+  const state = loadState(id)!;
+  if (JSON.stringify(state.onChain) !== JSON.stringify(onChain)) saveState({ ...state, onChain }, id);
 }
 
-async function open(review?: Review) {
-  const state = loadState();
-  if (!state) usage(`there is no vault on ${onDevnet ? "this devnet" : network} yet: run \`just vault setup\``);
-  const c = { ...(await config(state!.seed)), review };
+async function open(review?: Review, id: VaultId = vaultId) {
+  const state = loadState(id);
+  const { label } = VAULTS[id];
+  if (!state) usage(`there is no ${label} vault on ${onDevnet ? "this devnet" : network} yet: run \`${just("setup", id)}\``);
+  const c = { ...(await config(state!.seed, id)), review };
   if (!(await isLive(c))) {
     usage(
       c.scripts.hashes.vault === state!.vault
-        ? "the vault of vault.json isn't on this chain (was the devnet reset?): run `just vault setup`"
-        : "the contracts were rebuilt since the vault was made, so it has other scripts: run `just vault setup` for a new one",
+        ? `the ${label} vault of ${recordName(id)} isn't on this chain (was the devnet reset?): run \`${just("setup", id)}\``
+        : `the contracts were rebuilt since the ${label} vault was made, so it has other scripts: run \`${just("setup", id)}\` for a new one`,
     );
   }
   if (!runsWith(c.scripts, (await readVault(read, c.scripts)).params.datum)) {
-    usage("the contracts were rebuilt since the vault was made: run `just vault setup`, which lets the new scripts run the same vault");
+    usage(`the contracts were rebuilt since the ${label} vault was made: run \`${just("setup", id)}\`, which lets the new scripts run the same vault`);
   }
-  if (!dryRun) await recordOnChain(c);
+  if (!dryRun) await recordOnChain(c, id);
   return openVault(c);
 }
 
@@ -411,6 +443,7 @@ async function status() {
       .join(", ");
 
   console.log();
+  line("strategy", `${plan.label}; at least ${percentOf(params.datum.minBuffer)} in ADA, at most ${percentOf(params.datum.maxSlippage)} lost in a trade`);
   line("vault", Address.toBech32(s.scripts.addresses.vault));
   line("shares", `${datum.totalShares} of ${unitOf(s.scripts.shares)}`);
   line("NAV", `${ada(datum.nav)} at the last settlement`);
@@ -422,7 +455,7 @@ async function status() {
   for (const [i, p] of await s.pools()) {
     const { reserveA, reserveB } = p.view.datum;
     const off = (Number(reserveA * p.price.den - p.price.num * reserveB) / Number(p.price.num * reserveB)) * 100;
-    line(`pool ${i}`, `ADA/${labelOf(p.config.assetB)}: spot ${off.toFixed(2)}% from the oracle's price, which is ${(BigInt(Date.now()) - p.publishedAt) / 1000n} s old`);
+    line(`pool ${i}`, `ADA/${labelOf(p.config.assetB)}: spot ${off.toFixed(2)}% from the oracle's price, which is ${(BigInt(Date.now()) - p.publishedAt) / 1000n} s old; at most ${percentOf(p.config.maxWeight)} of the NAV`);
   }
   for (const [i, o] of datum.pending.entries()) line(`in flight ${i}`, `sent ${show(o.sent)}, for at least ${show(o.minReturn)}`);
   for (const u of returns) {
@@ -460,7 +493,7 @@ async function send() {
   const { plan } = await s.rebalance(actions, {
     options: { ...(opts.killable && { killable: true }), ...(slippageBps !== undefined && { slippageBps }) },
   });
-  console.log(`${plan.orders.length} order(s) on Minswap. ${onDevnet ? "Fill them with" : "Minswap's batchers fill them: wait with"} \`just vault batch\`, and then \`just vault collect\`.`);
+  console.log(`${plan.orders.length} order(s) on Minswap. ${onDevnet ? "Fill them with" : "Minswap's batchers fill them: wait with"} \`${just("batch")}\`, and then \`${just("collect")}\`.`);
 }
 
 /** Signs as a user; gets Ada from the faucet if it has too little. */
@@ -548,22 +581,27 @@ async function agree(step: Step, receipt: Receipt): Promise<Answer> {
   return "yes";
 }
 
-const PORCINI = `${(opts.porcini ?? (process.env.PORCINI_URL?.trim() || "http://127.0.0.1:3000")).replace(/\/+$/, "")}/vault/decision`;
+const PORCINI = (opts.porcini ?? (process.env.PORCINI_URL?.trim() || "http://127.0.0.1:3000")).replace(/\/+$/, "");
 
 const START_PORCINI = `just -f porcini/Justfile ${onDevnet ? "dev" : network}`;
 
-/** What Porcini decides now, as it came. It has to be on the same network. */
-async function askPorcini(): Promise<unknown> {
+/** What Porcini decides now for a vault, as it came. It has to be on the same network, and about the same vault. */
+async function askPorcini(id: VaultId = vaultId): Promise<unknown> {
   let r: Response;
   try {
-    r = await fetch(PORCINI, { signal: AbortSignal.timeout(30_000) });
+    r = await fetch(`${PORCINI}/vaults/${id}/decision`, { signal: AbortSignal.timeout(30_000) });
   } catch (e) {
     throw new Error(`Porcini doesn't answer at ${PORCINI}: start it with \`${START_PORCINI}\``, { cause: e });
   }
   const body: unknown = await r.json().catch(() => undefined);
+  if (r.status === 404 && (body as { error?: string } | undefined)?.error === "not found") {
+    throw new Error(`the Porcini at ${PORCINI} is from before there were several vaults: stop it, and start it again with \`${START_PORCINI}\``);
+  }
   if (!r.ok) throw new Error(`Porcini can't decide: ${(body as { error?: string } | undefined)?.error ?? `HTTP ${r.status}`}`);
   const its = (body as { network?: unknown } | undefined)?.network;
   if (its !== network) throw new Error(`the Porcini at ${PORCINI} is on ${typeof its === "string" ? its : "an unknown network"}, and this vault is on ${network}: start the right one with \`${START_PORCINI}\``);
+  const strategy = (body as { strategy?: unknown }).strategy;
+  if (strategy !== id) throw new Error(`Porcini answered for ${typeof strategy === "string" ? `the ${strategy}` : "an unknown"} vault, and not for the ${id} one`);
   return body;
 }
 
@@ -586,8 +624,11 @@ function onInterrupt(message: string, stop: () => void) {
 async function keeper() {
   if (dryRun) usage("the keeper has no --dry-run: it shows each transaction, and sends nothing without a yes");
   if (!opts.yes && !process.stdin.isTTY) usage("the keeper asks before each transaction, so it has to run in a terminal (or agree to all of them with --yes)");
-  // Each look is a dozen requests or more, and public APIs count them
-  const everyMs = Number(scaled(opts.every ?? (onDevnet ? "15" : "60"), 1_000n, "--every"));
+  const ids = opts.vault !== undefined ? [vaultId] : VAULT_IDS.filter((id) => loadState(id) !== undefined);
+  if (ids.length === 0) usage(`there is no vault on ${onDevnet ? "this devnet" : network} yet: run \`${just("setup")}\``);
+  // Each look is a dozen requests or more, and public APIs count them: there, more vaults
+  // means that each has its turn less often. On the devnet, each has one every minute, as often as Porcini polls.
+  const everyMs = opts.every !== undefined ? Number(scaled(opts.every, 1_000n, "--every")) : onDevnet ? 60_000 / ids.length : 60_000;
   if (everyMs < 1_000) usage("--every takes a second or more");
 
   let stop = false;
@@ -596,24 +637,30 @@ async function keeper() {
     stop = true;
     wake();
   });
-  console.log(`Following ${PORCINI}, as the manager: ${opts.yes ? "everything it decides is sent, without asking" : "nothing is sent without a yes"}. Ctrl-C stops.`);
-  await runKeeper({
-    open,
-    decision: askPorcini,
-    ask: opts.yes ? agree : askOnTerminal,
-    log: (l) => {
-      console.log(l);
-      if (onDevnet && l.startsWith("wait:")) console.log("  on the devnet, the trading simulator fills the orders, or `just vault batch` in another terminal");
-    },
-    sleep: (ms) =>
-      new Promise((resolve) => {
+  console.log(`Following ${PORCINI} for the ${ids.join(", ")} vault${ids.length > 1 ? "s, in turns" : ""}, as the manager: ${opts.yes ? "everything it decides is sent, without asking" : "nothing is sent without a yes"}. Ctrl-C stops.`);
+  const loop = {
+    sleep: (ms: number) =>
+      new Promise<void>((resolve) => {
         const t = setTimeout(resolve, ms);
         wake = () => (clearTimeout(t), resolve());
       }),
-    now: Date.now,
     stopped: () => stop,
-    everyMs,
-  });
+  };
+  await runKeeper(
+    ids.map((id) => ({
+      ...loop,
+      now: Date.now,
+      open: (review) => open(review, id),
+      decision: () => askPorcini(id),
+      ask: opts.yes ? agree : askOnTerminal,
+      log: (l) => {
+        // Which vault it's about, after the empty lines that set it apart
+        console.log(ids.length > 1 ? l.replace(/^\n*/, (gap) => `${gap}[${id}] `) : l);
+        if (onDevnet && l.startsWith("wait:")) console.log(`  on the devnet, the trading simulator fills the orders, or \`${just("batch", id)}\` in another terminal`);
+      },
+    })),
+    { ...loop, everyMs },
+  );
   console.log("the keeper stopped");
   process.exit(0);
 }
@@ -676,7 +723,7 @@ async function scenario() {
   parseDecision(await askPorcini()); // it has to be there
 
   const s = await open();
-  const label = opts.pool ?? "TKN0";
+  const label = opts.pool ?? plan.devnet.pools[0]!;
   const token = unitOf(tokenOf(label));
   const { params, vault } = await s.state();
   const pool = params.datum.pools.findIndex((p) => unitOf(p.assetB) === token);
@@ -690,7 +737,7 @@ async function scenario() {
     stop = true;
     wake();
   });
-  console.log(`Scenes: ${scenes.join(", ")}. Keep \`just vault keeper\` open in another terminal, and answer what it asks.`);
+  console.log(`Scenes: ${scenes.join(", ")}. Keep \`${just("keeper")}\` open in another terminal, and answer what it asks.`);
   const results = await runScenario(
     {
       session: s,
@@ -700,7 +747,7 @@ async function scenario() {
       trend,
       shares: async () => (await wallet.getWalletUtxos()).reduce((t, u) => t + Assets.getByUnit(u.assets, unitOf(s.scripts.shares)), 0n),
       trade: (m) => startTraders(label, m),
-      decision: askPorcini,
+      decision: () => askPorcini(),
       log: console.log,
       sleep: (ms) =>
         new Promise((resolve) => {
@@ -724,10 +771,10 @@ async function waitForBatchers() {
   const until = Date.now() + 600_000;
   for (let left = -1; ; await sleep(10_000)) {
     const now = (await s.dexOrders()).length;
-    if (now === 0) return console.log("the vault has no order waiting on Minswap: take in the results with `just vault collect`");
+    if (now === 0) return console.log("the vault has no order waiting on Minswap: take in the results with `" + just("collect") + "`");
     if (now !== left) console.log(`${now} order(s) waiting for Minswap's batchers`);
     left = now;
-    if (Date.now() > until) usage("not filled after 10 minutes: the pool may not be able to meet their minimum. `just vault cancel` takes them back");
+    if (Date.now() > until) usage("not filled after 10 minutes: the pool may not be able to meet their minimum. `" + just("cancel") + "` takes them back");
   }
 }
 
@@ -739,7 +786,7 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
   send,
   async flow() {
     const s = await open();
-    const label = opts.pool ?? "TKN0";
+    const label = opts.pool ?? plan.devnet.pools[0]!;
     const token = unitOf(tokenOf(label));
     const pool = (await s.state()).params.datum.pools.findIndex((p) => unitOf(p.assetB) === token);
     if (pool < 0) usage(`the vault has no ADA/${label} pool`);
@@ -762,7 +809,7 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
   },
   async cancel() {
     const { orders } = await (await open()).cancelDex(asAnyone());
-    console.log(`cancelled ${orders.length} order(s): take in the refunds with \`just vault collect\``);
+    console.log(`cancelled ${orders.length} order(s): take in the refunds with \`${just("collect")}\``);
   },
   async settle() {
     const { nav, fills, skipped } = await (await open()).settle();
@@ -780,18 +827,28 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
     await (await open()).updateParams(change);
   },
   async "add-pools"() {
-    if (rest.length === 0) usage(`add-pools takes the token of each pool: ${onDevnet ? "TKN2 TKN3" : "<policyId>.<nameHex> …"}`);
+    const labels = [...rest, ...stakeLabels];
+    if (labels.length === 0) usage(`add-pools takes the token of each pool: ${onDevnet ? "TKN2 TKN3" : "<policyId>.<nameHex> …"}`);
     const s = await open();
-    const tokens = rest.map(tokenOf);
-    const first = (await s.state()).params.datum.pools.length;
+    const tokens = labels.map(tokenOf);
+    const { pools } = (await s.state()).params.datum;
+    const first = pools.length;
+    const stakes = new Set(tokens.slice(rest.length).map(unitOf));
+    if (plan.stakes && stakes.size > 0) {
+      const { maxWeight, atMost } = plan.stakes;
+      const has = pools.filter((p) => p.maxWeight.num * 100n <= BigInt(maxWeight) * p.maxWeight.den).length;
+      if (has + stakes.size > atMost) usage(`the vault has ${has} small stake(s), and can have ${atMost}: together they'd be too much of it`);
+      remindOfChecks(stakeLabels);
+    }
+    const weightOf = (a: Asset) => percent(stakes.has(unitOf(a)) ? plan.stakes!.maxWeight : plan.maxWeight);
     for (const [i, { assetB, view }] of (await s.newPools(tokens)).entries()) {
       const { reserveA, reserveB, baseFeeANumerator, baseFeeBNumerator } = view.datum;
       const fees = baseFeeANumerator === baseFeeBNumerator ? `${Number(baseFeeANumerator) / 100}%` : `${Number(baseFeeANumerator) / 100}% for ADA, ${Number(baseFeeBNumerator) / 100}% for the token`;
-      line(`pool ${first + i}`, `ADA/${labelOf(assetB)}: ${ada(reserveA)} and ${reserveB} of the token, fee ${fees}`);
+      line(`pool ${first + i}`, `ADA/${labelOf(assetB)}: ${ada(reserveA)} and ${reserveB} of the token, fee ${fees}; at most ${percentOf(weightOf(assetB))} of the NAV`);
     }
-    await s.addPools(tokens);
+    await s.addPools(tokens, weightOf);
     const state = loadState()!;
-    saveState({ ...state, pools: [...state.pools, ...rest] });
+    saveState({ ...state, pools: [...state.pools, ...labels] });
     await status();
   },
   async batch() {
@@ -799,19 +856,19 @@ const run: Record<(typeof COMMANDS)[number], () => Promise<void>> = {
     const batcher = walletFor(BATCHER_ACCOUNT);
     await topUp(batcher, 100_000_000n);
     const done = await (await open()).batch(batcher);
-    console.log(done.length === 0 ? "the vault has no order on Minswap" : `${done.length} batch(es): take in the results with \`just vault collect\``);
+    console.log(done.length === 0 ? "the vault has no order on Minswap" : `${done.length} batch(es): take in the results with \`${just("collect")}\``);
   },
   async deposit() {
     const lovelace = adaArg(rest[0], "amount");
     await (await open()).placeOrder(await user(lovelace + 20_000_000n), { action: { type: "Deposit", lovelace }, fee: FEE, minOut: 1n });
-    console.log("the manager fills it with `just vault settle`");
+    console.log(`the manager fills it with \`${just("settle")}\``);
   },
   async withdraw() {
     const s = await open();
     const wallet = await user();
     const shares = await sharesOf(wallet, unitOf(s.scripts.shares), rest[0]);
     await s.placeOrder(wallet, { action: { type: "Withdraw", shares }, fee: FEE, minOut: 1n });
-    console.log("the manager fills it with `just vault settle`");
+    console.log(`the manager fills it with \`${just("settle")}\``);
   },
   async "cancel-order"() {
     await (await open()).cancelOrders(await user());

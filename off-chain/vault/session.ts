@@ -14,7 +14,7 @@ import {
   walletKeyHash,
   type BatchPlan,
 } from "../minswap/txs.js";
-import { MAX_POOLS, poolConfig } from "./config.js";
+import { MAX_POOLS, percent, poolConfig } from "./config.js";
 import type { ParamsDatum, Rational, UserOrder } from "./data.js";
 import {
   DEFAULT_ORDER_OPTIONS,
@@ -52,6 +52,7 @@ import {
   type VaultCtx,
   type VaultRefs,
 } from "./txs.js";
+import { DEFAULT_VAULT, VAULTS } from "./vaults.js";
 
 export type Wallet = Client.SigningClient;
 
@@ -325,11 +326,11 @@ export async function openVault(c: SessionConfig) {
       return run("update params", manager, built);
     },
 
-    /** List them in the params, with a price feed each. */
-    async addPools(tokens: readonly Asset[]) {
+    /** List them in the params, with a price feed each, and the most of the NAV that each can have. */
+    async addPools(tokens: readonly Asset[], maxWeight: (token: Asset) => Rational = () => percent(VAULTS[DEFAULT_VAULT].maxWeight)) {
       const added = (await newPools(tokens)).map(({ assetB, view }) => ({
         price: { num: view.datum.reserveA, den: view.datum.reserveB },
-        listed: (feed: Asset) => poolConfig(d, assetB, feed),
+        listed: (feed: Asset) => poolConfig(d, assetB, feed, maxWeight(assetB)),
       }));
       return run(`add ${added.length} pool(s)`, manager, await buildAddPoolsTx(await ctx(manager), await adminToken(), added));
     },

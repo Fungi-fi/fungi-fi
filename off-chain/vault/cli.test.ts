@@ -95,7 +95,7 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
     onChain?: Record<string, string>;
   };
 
-  expect((await cli("status")).out).toMatch(/no vault on this devnet yet/);
+  expect((await cli("status")).out).toMatch(/no Balanced vault on this devnet yet: run `just vault setup`/);
   const made = await ok("setup", "--pools", "TKN0", "--escape-minutes", "2");
   expect(made).toMatch(/pool 0 +ADA\/TKN0/);
   expect(made).not.toMatch(/pool 1/);
@@ -166,7 +166,7 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
     const vault = utxos.find((u) => Assets.getByUnit(u.assets, onChain!.vaultToken!) === 1n)!;
     if (looks++ > 1) process.emit("SIGTERM");
     return Response.json({
-      network: looks === 1 ? "preprod" : "devnet",
+      network: looks === 1 ? "preprod" : "devnet", strategy: "balanced",
       vault: refOf(vault), action: looks <= 2 ? "settle" : "hold", reason: "because", stalePrices: [], trades: [], notes: [],
     });
   });
@@ -176,6 +176,50 @@ it.skipIf(!parts)("runs its commands one after the other", async () => {
   for (const [s, before] of had) for (const l of process.listeners(s)) if (!before.includes(l as never)) process.off(s, l as never);
   expect(kept.out).toMatch(/without asking[\s\S]*is on preprod, and this vault is on devnet[\s\S]*value the vault at[\s\S]*Sending it \(--yes\)[\s\S]*the keeper stopped/);
   expect(settles()).toBe(settled + 1);
+
+  // Another vault next to it, with its own params, record and funds
+  const balanced = readFileSync(join(dir, "vault.json"), "utf8");
+  const aggressiveRecord = () => JSON.parse(readFileSync(join(dir, "vault-aggressive.json"), "utf8")) as ReturnType<typeof saved>;
+  expect((await cli("setup", "--vault", "reckless")).out).toMatch(/unknown vault "reckless"/);
+  expect((await cli("settle", "--vault")).out).toMatch(/--vault needs a name/);
+  expect((await cli("status", "--vault", "aggressive")).out).toMatch(/no Aggressive vault[\s\S]*setup --vault aggressive/);
+  expect((await cli("setup", "--pools", "TKN0", "--stakes", "TKN1")).out).toMatch(/no small stakes/);
+  expect((await cli("setup", "--vault", "aggressive", "--pools", "TKN0", "--stakes", "TKN0")).out).toMatch(/same pool twice/);
+  const aggressive = ["--vault", "aggressive"];
+  expect(await ok("setup", "--pools", "TKN0", "--stakes", "TKN1", ...aggressive)).toMatch(
+    /strategy +Aggressive; at least 10% in ADA, at most 2% lost[\s\S]*pool 0 +ADA\/TKN0: .*at most 30%[\s\S]*pool 1 +ADA\/TKN1: .*at most 8%/,
+  );
+  expect(aggressiveRecord().onChain!.vaultAddress).not.toBe(onChain!.vaultAddress);
+  expect((await cli("add-pools", "--stakes", "TKN1", ...aggressive)).out).toMatch(/already/);
+  // The limit of a small stake is the contract's as well
+  expect((await cli("send", "zap-in", "TKN1", "100", ...aggressive)).out).toMatch(/over 8% of the NAV/);
+  await ok("send", "zap-in", "TKN1", "50", ...aggressive);
+  await ok("batch", ...aggressive);
+  await ok("collect", ...aggressive);
+  expect(readFileSync(join(dir, "vault.json"), "utf8")).toBe(balanced);
+  expect(await ok("status")).toMatch(/strategy +Balanced/);
+
+  // One keeper for both: each is asked about by its name, and what it says is marked
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    const id = /vaults\/(\w+)\/decision$/.exec(url)![1]!;
+    asked.push(id);
+    if (asked.length > 3) process.emit("SIGTERM");
+    const on = (id === "balanced" ? saved() : aggressiveRecord()).onChain!;
+    const utxos = await m.chain.read.getUtxos(Address.fromBech32(on.vaultAddress!));
+    const vault = utxos.find((u) => Assets.getByUnit(u.assets, on.vaultToken!) === 1n)!;
+    // The third answer is about the wrong vault
+    return Response.json({ network: "devnet", strategy: asked.length === 3 ? "conservative" : id, vault: refOf(vault), action: asked.length <= 3 ? "settle" : "hold", reason: "because", stalePrices: [], trades: [], notes: [] });
+  });
+  const listened = (["SIGINT", "SIGTERM"] as const).map((s) => [s, process.listeners(s)] as const);
+  const both = await cli("keeper", "--yes", "--every", "1");
+  vi.unstubAllGlobals();
+  for (const [s, before] of listened) for (const l of process.listeners(s)) if (!before.includes(l as never)) process.off(s, l as never);
+  expect(asked.slice(0, 4)).toEqual(["balanced", "aggressive", "balanced", "aggressive"]);
+  expect(both.out).toMatch(/for the balanced, aggressive vaults, in turns/);
+  expect(both.out).toMatch(/\[balanced\] settle: because[\s\S]*\[aggressive\] settle: because[\s\S]*\[balanced\] Porcini answered for the conservative vault/);
+  expect(settles()).toBe(settled + 2);
+  expect(aggressiveRecord().txs.filter((t) => t.label.startsWith("settle"))).toHaveLength(1);
 
   expect((await cli("exit", "all")).out).toMatch(/the manager is active/);
   m.chain.advance(150_000n);

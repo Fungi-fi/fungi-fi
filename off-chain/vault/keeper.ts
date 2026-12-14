@@ -1,5 +1,6 @@
-// The keeper: carries out what Porcini decides for the vault (spec/vault.md, "The
-// keeper"), and asks before each transaction.
+// The keeper: carries out what Porcini decides for the vaults (spec/vault.md, "The
+// keeper"), and asks before each transaction. They share the manager's wallet, so one
+// keeper looks at them in turns: two would spend each other's UTxOs.
 //
 // Porcini only says what to do: `zap-in on pool 1, 300 ADA`. Everything else is worked
 // out here, from the chain, by the same code as `just vault send` and the others. So
@@ -16,7 +17,7 @@ import { refOf } from "./txs.js";
 
 const ACTIONS = ["wait", "collect", "cancel", "settle", "raise-cash", "send", "hold"] as const;
 
-/** GET /vault/decision (spec/porcini.md). */
+/** GET /vaults/:id/decision (spec/porcini.md). */
 export type Decision = {
   /** The vault's UTxO that it was decided on. */
   vault: string;
@@ -152,7 +153,6 @@ export type KeeperConfig = {
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   stopped: () => boolean;
-  everyMs: number;
 };
 
 /** A transaction that was turned down isn't asked about again for this long. */
@@ -167,7 +167,24 @@ const SENDS = 10;
 /** One that can't even be built more likely has a reason. */
 const BUILDS = 3;
 
-export async function runKeeper(k: KeeperConfig): Promise<void> {
+/**
+ * Follow Porcini for these vaults until it's stopped, with `everyMs` between two looks. A
+ * vault that has more to do is next again without waiting, after the others had their turn.
+ */
+export async function runKeeper(vaults: readonly KeeperConfig[], o: Pick<KeeperConfig, "sleep" | "stopped"> & { everyMs: number }): Promise<void> {
+  const looks: Look[] = [];
+  for (const k of vaults) looks.push(await keep(k));
+  for (let i = 0; !o.stopped(); i = (i + 1) % looks.length) {
+    const more = await looks[i]!();
+    if (more === "quit") return;
+    if (!more && !o.stopped()) await o.sleep(o.everyMs);
+  }
+}
+
+/** One look at a vault, and what follows from it. True if there may be more to do right away. */
+type Look = () => Promise<boolean | "quit">;
+
+async function keep(k: KeeperConfig): Promise<Look> {
   let approved: Shown | undefined;
   /** It's on its way, so what fails from there on is the sending. */
   let sending = false;
@@ -241,8 +258,7 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
   };
   let published: string | undefined;
 
-  /** One look at the vault. True if there may be more to do right away. */
-  const look = async (): Promise<boolean | "quit"> => {
+  const look: Look = async () => {
     let d: Decision;
     try {
       d = parseDecision(await k.decision());
@@ -314,16 +330,13 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
     return false;
   };
 
-  while (!k.stopped()) {
-    let more: boolean | "quit";
+  return async () => {
     try {
-      more = await look();
+      return await look();
     } catch (e) {
       // The chain can't be read: it may come back
       say(reasonsOf(e).join("\n  because: "));
-      more = false;
+      return false;
     }
-    if (more === "quit") return;
-    if (!more && !k.stopped()) await k.sleep(k.everyMs);
-  }
+  };
 }

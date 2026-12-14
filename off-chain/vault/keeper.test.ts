@@ -63,7 +63,9 @@ describe.skipIf(!parts)("the keeper", () => {
     const lines: string[] = [];
     const before = w.receipts.length;
     let [said, clock, failures] = [0, 0, failFirst];
-    await runKeeper({
+    const loop = { sleep: async (ms: number) => void (clock += ms), stopped: () => said >= script.length };
+    await runKeeper([{
+      ...loop,
       open: (review) =>
         w.open({
           review,
@@ -91,11 +93,8 @@ describe.skipIf(!parts)("the keeper", () => {
         return typeof a === "function" ? a() : a;
       },
       log: (l) => lines.push(l),
-      sleep: async (ms) => void (clock += ms),
       now: () => clock,
-      stopped: () => said >= script.length,
-      everyMs: 15_000,
-    });
+    }], { ...loop, everyMs: 15_000 });
     return { asked, log: lines.join("\n"), sent: w.receipts.slice(before).map((r) => r.label), said };
   }
   const zapIn = (amount = 200n * ADA) => ({ action: "send", trades: [{ type: "zap-in", pool: 0, amount }] });
@@ -199,6 +198,30 @@ describe.skipIf(!parts)("the keeper", () => {
     const b = await play(w, [{ action: "cancel" }, { action: "cancel" }, end], ["yes"], 10);
     expect(b.sent).toEqual([]);
     expect(b.asked).toHaveLength(1);
+  }, 60_000);
+
+  it("looks at several vaults in turns, also when one of them can't be read or decided on", async () => {
+    const worlds = [await makeWorld(parts!), await makeWorld(parts!), await makeWorld(parts!)];
+    const turns: string[] = [];
+    const lines: string[] = [];
+    const loop = { sleep: async () => void turns.push("sleep"), stopped: () => turns.length >= 10 };
+    await runKeeper(worlds.map((w, i) => ({
+      ...loop,
+      open: (review) => w.open({ review }),
+      decision: async () => {
+        turns.push(`vault ${i}`);
+        if (i === 1) throw new Error("Porcini can't decide");
+        // The first has something to do at once: the others still have their turn after it
+        const action = i === 0 && turns.length === 1 ? "settle" : "hold";
+        return { vault: refOf((await w.state()).vault.utxo), action, reason: "because", stalePrices: [], trades: [], notes: [] };
+      },
+      ask: async () => "yes" as const,
+      log: (l) => lines.push(`${i}: ${l}`),
+      now: () => 0,
+    })), { ...loop, everyMs: 15_000 });
+    expect(turns).toEqual(["vault 0", "vault 1", "sleep", "vault 2", "sleep", "vault 0", "sleep", "vault 1", "sleep", "vault 2"]);
+    expect(worlds.map((w) => w.receipts.filter((r) => r.label.startsWith("settle")).length)).toEqual([1, 0, 0]);
+    expect(lines.filter((l) => l.startsWith("1: "))).toEqual(["1: Porcini can't decide"]);
   }, 60_000);
 
   it("does nothing for another vault, or for what can't be built", async () => {

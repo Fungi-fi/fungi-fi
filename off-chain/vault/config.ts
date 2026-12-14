@@ -9,21 +9,22 @@ import { plutusAddressOf } from "../minswap/txs.js";
 import type { ParamsDatum, Rational } from "./data.js";
 import type { VaultScripts } from "./scripts.js";
 import { vaultIdentity } from "./txs.js";
+import { DEFAULT_VAULT, VAULTS, type VaultId } from "./vaults.js";
 
-const percent = (n: number): Rational => ({ num: BigInt(n), den: 100n });
+export const percent = (n: number): Rational => ({ num: BigInt(n), den: 100n });
 const MINUTE = 60_000n;
 
 /** `max_pools` in validators/enoki/params.ak: valuing each one costs. */
 export const MAX_POOLS = 10;
 
-/** How a pool is listed in the params, unless something else is wanted. */
-export const poolConfig = (d: MinswapDeployment, assetB: Asset, oracleFeed: Asset): ParamsDatum["pools"][number] => ({
+/** How a pool is listed in the params. `maxWeight`: the most of the NAV that can be in it. */
+export const poolConfig = (d: MinswapDeployment, assetB: Asset, oracleFeed: Asset, maxWeight: Rational): ParamsDatum["pools"][number] => ({
   poolNft: d.assets.poolAuthen,
   lpAsset: { policyId: d.hashes.authenPolicyId, tokenName: lpAssetName(ADA, assetB) },
   assetB,
   oracleFeed,
   orderAddress: plutusAddressOf(Address.fromBech32(d.addresses.order)),
-  maxWeight: percent(50),
+  maxWeight,
   active: true,
 });
 
@@ -33,15 +34,23 @@ export function defaultParams(p: {
   treasury: Address.Address;
   /** The token of each Ada pool. Its position is the pool's index. */
   pools: readonly Asset[];
+  /** Tokens of small stakes: they come after the others, with a lower limit. */
+  stakes?: readonly Asset[];
+  vault?: VaultId;
 }): ParamsDatum {
-  if (p.pools.length > MAX_POOLS) throw new Error(`at most ${MAX_POOLS} pools`);
+  const plan = VAULTS[p.vault ?? DEFAULT_VAULT];
+  const stakes = p.stakes ?? [];
+  if (p.pools.length + stakes.length > MAX_POOLS) throw new Error(`at most ${MAX_POOLS} pools`);
+  if (stakes.length > (plan.stakes?.atMost ?? 0)) throw new Error(`the ${plan.label} vault can have ${plan.stakes?.atMost ?? 0} small stakes`);
   return {
     ...vaultIdentity(p.scripts),
     treasury: plutusAddressOf(p.treasury),
     perfFee: percent(10),
-    pools: p.pools.map((assetB, index) => poolConfig(p.d, assetB, p.scripts.oracleFeed(index))),
-    minBuffer: percent(10),
-    maxSlippage: percent(1),
+    pools: [...p.pools, ...stakes].map((assetB, index) =>
+      poolConfig(p.d, assetB, p.scripts.oracleFeed(index), percent(index < p.pools.length ? plan.maxWeight : plan.stakes!.maxWeight)),
+    ),
+    minBuffer: percent(plan.minBuffer),
+    maxSlippage: percent(plan.maxSlippage),
     maxOracleDev: percent(2),
     // Minswap's fee of 2 Ada, and 2 Ada that carry the result
     maxDexFee: 4_000_000n,

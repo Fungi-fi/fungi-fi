@@ -129,20 +129,25 @@ minswap-simulate *args: _install
 minswap-script-wallet *args: _install
     npx tsx minswap/script-wallet.ts {{args}}
 
-# The vault (spec/vault.md) on the devnet, trading on its Minswap: the manager, admin
+# The vaults (spec/vault.md) on the devnet, trading on its Minswap: the manager, admin
 # and oracle are account 4, the batcher account 1, the user account 5. Build the
 # on-chain component first. Submits on the devnet; --dry-run only builds.
-#   just vault setup [--pools TKN0,TKN1] [--ada 1000] [--escape-minutes 15] [--new]
+# There can be three, one for each strategy (yieldStrategies.md). Every command takes
+# --vault conservative | balanced | aggressive, and is about the balanced one without it.
+#   just vault setup [--pools TKN0,TKN1] [--stakes TKN4,TKN5] [--ada 1000] [--escape-minutes 15] [--new]
+#                       (--stakes: less trusted tokens, at most 8% each, for the aggressive vault)
 #   just vault flow [--pool TKN0] [--deposit 500] [--ada 200]      (every operation, with checks)
 #   just vault status | prices | batch | collect | cancel | settle
 #   just vault send zap-in TKN0 200 [zap-out TKN1 all …] [--slippage 1] [--killable]
 #   just vault deposit 100 | withdraw <shares|all> | cancel-order | exit <shares|all>   [--account N]
 #   just vault params [--paused true|false] [--escape-minutes N]
-#   just vault add-pools TKN2 [TKN3 …]      (list more Ada pools of Minswap; stop the keeper meanwhile)
-#   just vault keeper [--porcini URL] [--every 15] [--yes]   (do what Porcini decides, asking before each transaction;
-#                       --yes: without asking, on the devnet and preprod)
+#   just vault add-pools TKN2 [TKN3 …] [--stakes TKN4,…]      (list more Ada pools of Minswap; stop the keeper meanwhile)
+#   just vault keeper [--porcini URL] [--every 60] [--yes]   (do what Porcini decides, asking before each transaction;
+#                       --yes: without asking, on the devnet and preprod. It follows every vault that
+#                       is set up, or only the one of --vault. Run one keeper: they share the wallet)
 #   just vault scenario [deposit] [invest] [withdraw] [runaway] [return] [--trend up|down] [--timeout 20]
-#                       (users and traders do something, and the vault should react: needs Porcini and the keeper)
+#                       (users and traders do something, and the vault should react: needs Porcini and the keeper;
+#                       runaway and return need Porcini with EARN_FIRST=false)
 #
 # Not with `npx tsx`: that one kills the program if it's busy when Ctrl-C comes, and the
 # keeper has to wait for a transaction that is on its way.
