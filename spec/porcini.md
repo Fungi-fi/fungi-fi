@@ -284,7 +284,7 @@ Bigints are returned as strings. `window` and `exitWindow` are those of the [pac
 
 - Multi-hop or token/token pools. Only ADA/token pools are eligible.
 - Calibrated risk. The impermanent-loss penalty is a heuristic, and the strategy settings are first guesses to tune on the devnet with the simulator running.
-- Carrying the decisions out unattended, anywhere but on the devnet. [`just vault keeper`](vault.md#the-keeper) asks before each transaction. With `--yes` it doesn't, and only runs on the devnet: it has no limits of its own.
+- Carrying the decisions out unattended with real money. [`just vault keeper`](vault.md#the-keeper) asks before each transaction. With `--yes` it doesn't, on the devnet and on preprod only: it has no limits of its own.
 - More than one vault, and a strategy for each ([planned](vault.md#more-than-one-vault)).
 - DEXes other than Minswap V2. Neither Porcini nor the vault's contracts know another one.
 - Suggesting pools that the vault doesn't list. Porcini says nothing about them; only the admin can add one.

@@ -124,6 +124,8 @@ class Declined extends Error {
 class Approved extends Error {}
 /** The vault, or a user's order, isn't what it was: Porcini has to decide again. */
 class Outdated extends Error {}
+/** Porcini saw a user's order that can't be filled, or was already. */
+class NothingToFill extends Error {}
 
 /**
  * An error with its causes, each once. The devnet's node answers with pages of JSON: the
@@ -169,8 +171,12 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
   let approved: Shown | undefined;
   /** It's on its way, so what fails from there on is the sending. */
   let sending = false;
+  /** The `settle` is for users' orders, not to show that the manager is there. */
+  let forOrders = false;
   const s = await k.open(async (step, receipt) => {
     const shown = { step, receipt };
+    // It would only cost the fee. An indexer can list an order for a while after it was filled.
+    if (forOrders && step.type === "settle" && step.fills.length === 0) throw new NothingToFill();
     // It has to spend the same as the approved one: if that went through after all, this one can't.
     if (approved && approved.step.on.join() !== step.on.join()) throw new Outdated();
     if (approved && isAsGood(approved, shown)) {
@@ -198,6 +204,10 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
       } catch (e) {
         if (e instanceof Approved) continue;
         if (e instanceof Declined) return e.answer;
+        if (e instanceof NothingToFill) {
+          k.log("There's no user order that can be filled now, so nothing was sent.");
+          return "failed";
+        }
         if (e instanceof Outdated) {
           k.log("The vault changed since you answered: looking again.");
           return "done";
@@ -270,6 +280,7 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
       said = "";
       k.log(`\n${d.action}: ${d.reason}`);
       k.log(`First, the prices: ${d.stalePrices.map((p) => `pool ${p.pool}, ${p.why}`).join("; ")}`);
+      forOrders = false;
       const result = await carryOut(() => s.publishPrices());
       if (result === "quit") return "quit";
       if (result !== "done") snoozed.set(pricesKey, k.now() + (result === "no" ? SNOOZE_MS : FAILED_MS));
@@ -280,7 +291,8 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
 
     const what = d.trades.map((t) => `${t.type} ${t.pool}`).join();
     // More users waiting is worth asking again
-    const key = `${d.action} ${what} ${d.vault} ${d.action === "settle" ? /^\d+ user/.exec(d.reason)?.[0] : ""}`;
+    const orders = d.action === "settle" ? /^\d+ user/.exec(d.reason)?.[0] : undefined;
+    const key = `${d.action} ${what} ${d.vault} ${orders ?? ""}`;
     if (isSnoozed(key)) return false;
     said = "";
     k.log(`\n${d.action}: ${d.reason}`);
@@ -293,6 +305,7 @@ export async function runKeeper(k: KeeperConfig): Promise<void> {
       "raise-cash": () => s.rebalance(trades),
       send: () => s.rebalance(trades),
     }[d.action];
+    forOrders = orders !== undefined;
     const result = await carryOut(run);
     if (result === "quit") return "quit";
     if (result === "done") return true;

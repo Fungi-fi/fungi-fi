@@ -107,7 +107,7 @@ curl localhost:3000/vault/decision           # the same, from the server
 
 This needs a vault (`just -f off-chain/Justfile vault setup`). With a vault that was made before Porcini could read it, run `just -f off-chain/Justfile vault status` once. The server logs the decision after each poll, when it changes.
 
-To carry the decisions out, run `just -f off-chain/Justfile vault keeper` next to the server. It asks before each transaction, unless it runs with `--yes`, on the devnet only ([`../spec/vault.md`](../spec/vault.md#the-keeper)).
+To carry the decisions out, run `just -f off-chain/Justfile vault keeper` next to the server. It asks before each transaction, unless it runs with `--yes` ([`../spec/vault.md`](../spec/vault.md#the-keeper)).
 
 | Module | Does |
 |---|---|

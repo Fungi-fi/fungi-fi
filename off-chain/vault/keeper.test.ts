@@ -134,6 +134,16 @@ describe.skipIf(!parts)("the keeper", () => {
     expect((await w.state()).vault.datum.pending).toEqual([]);
   }, 60_000);
 
+  it("doesn't pay for a settle that fills nothing, unless it's to show that the manager is there", async () => {
+    const w = await makeWorld(parts!);
+    const gone: Say = { action: "settle", reason: "1 user order(s) to fill" };
+    const a = await play(w, [gone, gone, end], []);
+    expect(a).toMatchObject({ asked: [], sent: [] });
+    expect(a.log).toMatch(/no user order that can be filled/);
+    const b = await play(w, [{ action: "settle", reason: "x; the manager was last active 8 min ago" }, end], ["yes"]);
+    expect(b.sent).toEqual(["settle: 0 order(s)"]);
+  }, 60_000);
+
   it("publishes the prices first, once", async () => {
     const w = await makeWorld(parts!);
     w.chain.advance(70n * 60_000n); // too old for the vault

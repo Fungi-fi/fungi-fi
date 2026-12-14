@@ -139,7 +139,7 @@ minswap-script-wallet *args: _install
 #   just vault deposit 100 | withdraw <shares|all> | cancel-order | exit <shares|all>   [--account N]
 #   just vault params [--paused true|false] [--escape-minutes N]
 #   just vault keeper [--porcini URL] [--every 15] [--yes]   (do what Porcini decides, asking before each transaction;
-#                       --yes: without asking)
+#                       --yes: without asking, on the devnet and preprod)
 #   just vault scenario [deposit] [invest] [withdraw] [runaway] [return] [--trend up|down] [--timeout 20]
 #                       (users and traders do something, and the vault should react: needs Porcini and the keeper)
 #

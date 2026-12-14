@@ -180,7 +180,6 @@ const { env, network, loaded, d, networkId, horizonMs, read, walletFor } = await
 if (network !== "devnet" && network !== "preprod") usage(`the vault's commands are for the devnet and preprod only (this is ${network})`);
 const onDevnet = network === "devnet";
 if (!onDevnet && (command === "flow" || command === "scenario")) usage(`${command} is for the devnet only: it needs our own batcher and traders`);
-if (!onDevnet && opts.yes) usage("--yes is for the devnet only: the keeper has no limit of its own on how much it trades");
 /** The keeper asks about each transaction, so it needs no --submit. */
 const dryRun = dryRunFlag || (!onDevnet && !submitFlag && command !== "keeper");
 /**

@@ -287,10 +287,10 @@ key (`BLOCKFROST_PROJECT_ID` or `DEMETER_API_KEY`) and a `MNEMONIC` of its own: 
 devnet's, which everyone knows. [`off-chain/preprod.md`](../off-chain/preprod.md) has what was
 found out about preprod beforehand. What differs:
 
-- **Nothing is sent without `--submit`**, except by the keeper, which asks each time.
+- **Nothing is sent without `--submit`**, except by the keeper, which asks each time, or never with `--yes`.
 - **Pools are named by their token**, `<policyId>.<nameHex>`, and `setup` needs `--pools`.
 - **Minswap's own batchers fill the orders.** `batch` only waits for them.
-- **No `flow` or `scenario`**, which need our own batcher and traders, and no `keeper --yes`.
+- **No `flow` or `scenario`**, which need our own batcher and traders.
   The keeper looks every 60 s instead of 15.
 - There's no faucet to call: the command says what the wallet misses.
 - `vault.json` is in `minswap/deployed/preprod/`. Like the devnet's it isn't in git, so a new
@@ -326,6 +326,8 @@ just vault batch                 # a third, on the devnet: fill the orders, when
   same UTxOs of the vault, so only one can go through. What keeps failing is left for 30 s.
 - **Prices first.** If Porcini can't use a price, publishing it is a transaction of its own,
   with its own question. `collect` also works without.
+- **No empty `settle` for users' orders.** If Porcini saw an order that was filled already, or
+  that can't be, nothing is sent: it would only cost the fee.
 - It never changes the params, so it can't add a pool or pause the vault. The manager's key
   stays in `off-chain/`; on the devnet the same wallet is also the admin.
 
@@ -340,8 +342,9 @@ this machine only, and has to be on the same network: the keeper refuses another
 - **All the checks above stay**, and so do the vault's scripts: the order's minimum, the
   price limits, `isAsGood` when it's built again, 10 tries, and the pause after a failure.
 - **It has no limit of its own** on how often or how much it trades. If Porcini decides badly,
-  each trade can cost up to `max_slippage` and `max_dex_fee`, and nobody stops it. So `--yes`
-  is refused anywhere but on the devnet. Elsewhere it needs such limits first.
+  each trade can cost up to `max_slippage` and `max_dex_fee`, and nobody stops it. `--yes`
+  runs on the devnet and on preprod, where nothing has real value. No command of `just vault`
+  runs on mainnet. Before one does, the keeper needs such limits.
 
 ### Scenarios
 

@@ -14,7 +14,7 @@ In plain words, for anyone new to the project. The exact rules are in [`../spec/
   - Put the money where it earns the most fees *after* costs and risks.
   - Move it when that changes.
   - Free ADA when a user withdraws.
-- **The keeper** carries out what Porcini decides, with the manager's key. It asks a person before each transaction, except with `--yes` on a devnet.
+- **The keeper** carries out what Porcini decides, with the manager's key. It asks a person before each transaction, except with `--yes`, for test networks.
 - **We earn** 10% of the *earnings*, when a position is sold for more than it cost. Each deposit or withdrawal order also pays a flat 1 ADA to whoever fills it, the vault's manager. We never take a cut of the money itself.
 
 Today there is **one vault with one strategy**, on a local devnet and on preprod. Three vaults, each with its own strategy, are planned for when mainnet gets close ([what that takes](../spec/vault.md#more-than-one-vault)).

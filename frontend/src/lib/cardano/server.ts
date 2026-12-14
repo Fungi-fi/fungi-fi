@@ -116,8 +116,9 @@ async function walletContext(
   utxos = utxos.filter((u) => !recentlySpent.has(UTxO.toOutRefString(u)));
 
   // Wallets spread funds over many addresses, so the CIP-30 list says which
-  // addresses to look at; the chain says which of those UTxOs still exist.
-  utxos = await keepLiveUtxos(p, utxos);
+  // addresses to look at; the chain says which of those UTxOs still exist, and
+  // which of the vault's shares the wallet hasn't noticed yet.
+  utxos = (await syncWithChain(p, address, utxos)).filter((u) => !recentlySpent.has(UTxO.toOutRefString(u)));
 
   // The dev wallet sends none, and a CIP-30 wallet may give nothing usable: ask the chain.
   if (utxos.length === 0) {
@@ -127,20 +128,38 @@ async function walletContext(
 }
 
 /**
- * Keep only the wallet UTxOs the provider still sees as unspent. If the check
- * itself fails, trust the wallet's list rather than block the user.
+ * Keep only the wallet UTxOs the provider still sees as unspent, and add those with
+ * shares of the vault that the wallet doesn't list. `settle` pays shares out in a
+ * transaction that the wallet didn't make, so an extension may miss them until it syncs.
+ * Only shares are added: a wallet can leave out others on purpose, such as its collateral.
+ * If the check itself fails, trust the wallet's list rather than block the user.
  */
-async function keepLiveUtxos(p: Provider, utxos: UTxO.UTxO[]): Promise<UTxO.UTxO[]> {
+async function syncWithChain(p: Provider, own: Address.Address, utxos: UTxO.UTxO[]): Promise<UTxO.UTxO[]> {
   if (utxos.length === 0) return utxos;
-  const addresses = [...new Map(utxos.map((u) => [Address.toBech32(u.address), u.address])).values()];
-  if (addresses.length > MAX_CHECKED_ADDRESSES) return utxos;
+  const listed = new Map(utxos.map((u) => [Address.toBech32(u.address), u.address]));
+  const checkAll = listed.size <= MAX_CHECKED_ADDRESSES;
+  // Orders are paid out to the connected address, so it's always looked at.
+  const addresses = new Map([...(checkAll ? listed : []), [Address.toBech32(own), own]]);
   try {
-    const onChain = await Promise.all(addresses.map((a) => getUtxosSafe(p, a)));
-    const live = new Set(onChain.flat().map(UTxO.toOutRefString));
-    return utxos.filter((u) => live.has(UTxO.toOutRefString(u)));
+    const onChain = (await Promise.all([...addresses.values()].map((a) => getUtxosSafe(p, a)))).flat();
+    const live = new Set(onChain.map(UTxO.toOutRefString));
+    const known = new Set(utxos.map(UTxO.toOutRefString));
+    const shares = shareUnit(p);
+    const missed = shares ? onChain.filter((u) => holds(u, shares) && !known.has(UTxO.toOutRefString(u))) : [];
+    return [...(checkAll ? utxos.filter((u) => live.has(UTxO.toOutRefString(u))) : utxos), ...missed];
   } catch (e) {
     console.warn("[fungi-fi] couldn't verify wallet UTxOs against the chain", e);
     return utxos;
+  }
+}
+
+/** The vault's share token, if there's a vault on this network. */
+function shareUnit(p: Provider): string | undefined {
+  try {
+    return loadVaultRecord(p.conn).shareToken;
+  } catch (e) {
+    if (e instanceof NoVault) return undefined;
+    throw e;
   }
 }
 

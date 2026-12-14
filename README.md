@@ -30,7 +30,7 @@ There are docs and instructions for running all of the different scenarios in th
 
 - **The vault** (`on-chain/validators/enoki/`, [`spec/vault.md`](spec/vault.md)). Aiken validators hold the pooled ADA and LP tokens, mint and burn the shares, and accept deposit and withdrawal orders. The manager fills these orders with `settle` at the vault's net asset value (NAV), and moves funds between pools with `rebalance`.
 - **Porcini** (`porcini/`, [`spec/porcini.md`](spec/porcini.md)). It watches Minswap V2's pools (all of them on the devnet, the larger ADA pools on preprod), keeps their history in SQLite, values the vault, and decides what the manager does next. It never signs anything.
-- **The keeper** (`just -f off-chain/Justfile vault keeper`). It reads Porcini's decision, builds the transaction and asks before it submits it. On the devnet it can also run without asking (`--yes`).
+- **The keeper** (`just -f off-chain/Justfile vault keeper`). It reads Porcini's decision, builds the transaction and asks before it submits it. On the devnet and on preprod it can also run without asking (`--yes`).
 - **The web app** (`frontend/`). Users place deposit and withdrawal orders, and can cancel them until they're filled.
 - **Devnet** (`devnet/`). One command starts a local chain with Minswap, 16 pools, the vault, Porcini, the keeper and simulated traders on it.
 
@@ -218,7 +218,7 @@ Press Ctrl-C **once** in the terminal of `full`, and wait for `everything stoppe
 ### Good to know
 
 - **While it runs, don't use `just test`, `just test-integration` or any `yaci-devkit` command**, not even `yaci-devkit --version`: each one kills the devnet.
-- **The keeper agrees to everything and has no spending limit.** That's for the devnet only.
+- **The keeper agrees to everything and has no spending limit.** That's for test networks only.
 - **If a step fails**, it says which one, and stops everything that it started. Fix it and run the same command again.
 - **Options** for the pools, the trading rate and the first deposit are in [`devnet/README.md`](devnet/README.md#everything-at-once). For example: `just -f devnet/Justfile full --rate 20 --deposit 5000`.
 
