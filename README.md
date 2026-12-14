@@ -40,7 +40,7 @@ The vault takes a cut of what it earns for its users, 10% at the moment, and nev
 
 ## Deployed on preprod
 
-One vault, with one pool, ADA/tUSDM. One test wallet holds all its roles: manager, admin, treasury and price oracle.
+One vault, [Balanced](yieldStrategies.md#balanced), which started with one pool, ADA/tUSDM. The Conservative and Aggressive vaults aren't deployed there yet. One test wallet holds all its roles: manager, admin, treasury and price oracle.
 
 | Validator | Script hash | Address |
 |---|---|---|
@@ -94,7 +94,7 @@ CARDANO_NETWORK=preprod
 BLOCKFROST_PROJECT_ID=preprodXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 ```
 
-The page reads where the vault is from a file that isn't in git. Create `off-chain/minswap/deployed/preprod/vault.json` with this, unless you have it from setting up the vault yourself:
+The page reads where the vault is from a file that isn't in git. Create `off-chain/minswap/deployed/preprod/vault.json` with this, unless you have it from setting up the vault yourself. The page says that the other two vaults aren't there yet:
 
 ```json
 {
@@ -187,7 +187,7 @@ just -f devnet/Justfile full
 
 **Don't start a devnet yourself first.** This command always starts a new one, and asks before it replaces one that is running. Ports 3000, 8080 and 10000 must be free.
 
-The setup takes about 4 minutes, and longer the first time, when things are downloaded. It's ready when it says `everything runs`. A first user's deposit of 10,000 ADA then gets filled, and the vault invests once Porcini has seen the pools for a few minutes.
+The setup takes about 4 minutes, and longer the first time, when things are downloaded. It's ready when it says `everything runs`. It deploys three vaults, one for each [strategy](yieldStrategies.md). A first user's deposit of 10,000 ADA into each then gets filled, and the vaults invest once Porcini has seen the pools for a few minutes.
 
 ### 5. Watch it
 
@@ -197,8 +197,8 @@ The terminal goes on with what Porcini decides (`[porcini]`) and what the keeper
 |---|---|
 | The trades, live | `just -f off-chain/Justfile minswap-simulate logs -f` |
 | The trades, in total | `just -f off-chain/Justfile minswap-simulate status` |
-| The vault | `just -f off-chain/Justfile vault status` |
-| Porcini's decision | <http://127.0.0.1:3000/vault/decision> |
+| A vault | `just -f off-chain/Justfile vault status --vault conservative` (or `balanced`, `aggressive`) |
+| Porcini's decision for it | <http://127.0.0.1:3000/vaults/conservative/decision> |
 | All logs, with the chain's in `chain.log` | `devnet/logs/full/` |
 
 ### 6. Use the web app (optional)
@@ -209,7 +209,7 @@ The terminal goes on with what Porcini decides (`[porcini]`) and what the keeper
 just -f frontend/Justfile dev
 ```
 
-Open <http://localhost:3001> (not `127.0.0.1`: the devnet's own node uses port 3001 as well), and choose **Devnet wallet** in the wallet menu. You're then the user who made the first deposit. Place a deposit or a withdrawal, and the keeper fills it without anyone answering. If it says that the port is in use, run `cd frontend && npx next dev -p 3002` and open port 3002.
+Open <http://localhost:3001> (not `127.0.0.1`: the devnet's own node uses port 3001 as well), and choose **Devnet wallet** in the wallet menu. You're then the user who made the first deposit. Place a deposit or a withdrawal in any of the vaults, and the keeper fills it without anyone answering. If it says that the port is in use, run `cd frontend && npx next dev -p 3002` and open port 3002.
 
 ### 7. Stop it
 
@@ -220,7 +220,7 @@ Press Ctrl-C **once** in the terminal of `full`, and wait for `everything stoppe
 - **While it runs, don't use `just test`, `just test-integration` or any `yaci-devkit` command**, not even `yaci-devkit --version`: each one kills the devnet.
 - **The keeper agrees to everything and has no spending limit.** That's for test networks only.
 - **If a step fails**, it says which one, and stops everything that it started. Fix it and run the same command again.
-- **Options** for the pools, the trading rate and the first deposit are in [`devnet/README.md`](devnet/README.md#everything-at-once). For example: `just -f devnet/Justfile full --rate 20 --deposit 5000`.
+- **Options** for the vaults, the pools, the trading rate and the first deposit are in [`devnet/README.md`](devnet/README.md#everything-at-once). For example: `just -f devnet/Justfile full --rate 20 --deposit 5000`.
 
 ## Build and test
 
@@ -268,7 +268,7 @@ For a devnet with everything on it, see [Run everything on a local devnet](#run-
 
 ## Porcini: Minswap pool indexer
 
-The `porcini/` directory polls Minswap V2's liquidity pools on the devnet or preprod (every 5 minutes, or every minute with `just dev`; set with `POLL_INTERVAL`), stores the snapshots in SQLite and serves them over HTTP (`/pools`, `/pools/:id/history`, `/health`, …), with its decision for the vault (`/vault/decision`). Start it after the devnet, in a second terminal. It waits for the devnet to come up, and has nothing to read until [Minswap is deployed](docs/README.md#once-per-new-chain-terminal-2-deploy-everything) there:
+The `porcini/` directory polls Minswap V2's liquidity pools on the devnet or preprod (every 5 minutes, or every minute with `just dev`; set with `POLL_INTERVAL`), stores the snapshots in SQLite and serves them over HTTP (`/pools`, `/pools/:id/history`, `/health`, …), with its decision for each vault (`/vaults/<id>/decision`). Start it after the devnet, in a second terminal. It waits for the devnet to come up, and has nothing to read until [Minswap is deployed](docs/README.md#once-per-new-chain-terminal-2-deploy-everything) there:
 
 ```bash
 just -f devnet/Justfile dev        # terminal 1

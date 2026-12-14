@@ -13,9 +13,10 @@
 The validators are in `on-chain/validators/enoki/`. [Design decisions](#design-decisions)
 gives the reasons for their less obvious rules.
 
-There is **one vault on each network**, with one strategy, [Porcini](porcini.md)'s. Three
-vaults, each with its own strategy, are planned for when mainnet gets close:
-[More than one vault](#more-than-one-vault) says what that takes.
+Each network can have **three vaults, one for each of [Porcini](porcini.md)'s strategies**:
+Conservative, Balanced and Aggressive ([`yieldStrategies.md`](../yieldStrategies.md)). This page
+is about any one of them, and [More than one vault](#more-than-one-vault) about how they live
+side by side.
 
 ## Actors
 
@@ -59,15 +60,17 @@ Records are encoded as lists.
 
 ### Params
 
-What `setup` starts a vault with (`off-chain/vault/config.ts`). The admin can change any of it.
+What `setup` starts a vault with (`off-chain/vault/config.ts`). Those that depend on the vault are
+in `off-chain/vault/vaults.ts`, and are written Conservative / Balanced / Aggressive here. The
+admin can change any of it.
 
 | Param | Value | Limits |
 |---|--:|---|
 | `perf_fee` | 10% | the part of the [earnings](#transactions) that goes to `treasury` |
 | `pools` | chosen at setup, and [added later](#adding-pools), 10 at most | the pools that the vault can use, each with its price feed |
-| `max_weight` of a pool | 50% of the NAV | adding liquidity to it |
-| `min_buffer` | 10% of the NAV | the Ada that must be left after adding liquidity |
-| `max_slippage` | 1% | each DEX order's minimum |
+| `max_weight` of a pool | 40 / 50 / 30% of the NAV, and 8% for a [small stake](#small-stakes) | adding liquidity to it |
+| `min_buffer` | 25 / 10 / 10% of the NAV | the Ada that must be left after adding liquidity |
+| `max_slippage` | 1 / 1 / 2% | each DEX order's minimum |
 | `max_oracle_dev` | 2% | how far a pool's price can be from the oracle's |
 | `max_dex_fee` | 4 Ada | each DEX order's overhead |
 | `oracle_max_age` | 60 minutes | the age of a price |
@@ -76,12 +79,12 @@ What `setup` starts a vault with (`off-chain/vault/config.ts`). The admin can ch
 | `paused` | no | deposits only |
 
 The limits that depend on the NAV use that of the latest `settle`. Porcini's own limits are
-[stricter](porcini.md#investing): 30% of the vault in a pool, for example.
+[stricter, or the same](porcini.md#investing): 30% of the Balanced vault in a pool, for example.
 
 ### Adding pools
 
-`just vault add-pools <token> …` lists more of Minswap's Ada pools, with the same `max_weight`
-as the others. The vault keeps its address, shares and funds.
+`just vault add-pools <token> …` lists more of Minswap's Ada pools, with the `max_weight` of the
+vault's kind. The vault keeps its address, shares and funds.
 
 - **One transaction** mints a price feed for each new pool, publishes its spot price as the
   first one, and changes the params. So no pool is ever listed without a price.
@@ -95,6 +98,19 @@ as the others. The vault keeps its address, shares and funds.
 
 Nothing is invested by this. Porcini decides that, by the yield and the depth of the pools
 ([Eligibility](porcini.md#eligibility-and-ranking-rankpools)).
+
+### Small stakes
+
+The Aggressive vault may also list less trusted tokens, each with a `max_weight` of 8% instead of
+30%: `--stakes <token>,…`, for `setup` and `add-pools`. The other two vaults refuse it.
+
+- **The contract enforces the 8%** when liquidity is added, as for any `max_weight`. A token that
+  rises can take its position over it afterwards.
+- **Five at most,** so 40% of the vault. Only the CLI counts them: the contract doesn't know that
+  a pool is a small stake, and the admin could list more in another way.
+- **A token has to be checked by hand first**, for who can mint more of it and who holds it
+  ([the checks](../yieldStrategies.md#before-a-less-trusted-token-is-listed)). The CLI only
+  reminds of it, on a public network.
 
 ### Users' orders
 
@@ -250,10 +266,15 @@ the limits of a transaction is that of memory, always the higher one.
 other network.
 
 ```bash
-just vault setup            # the vault, on ADA/TKN0 and ADA/TKN1, with 1,000 Ada
+just vault setup            # the Balanced vault, on ADA/TKN0 and ADA/TKN1, with 1,000 Ada
 just vault flow             # every operation once, with checks
 just vault status
 ```
+
+Every command takes `--vault conservative`, `--vault balanced` or `--vault aggressive`, and is
+about the Balanced vault without it. On the devnet, `setup` gives each vault pools of its own:
+TKN2 and TKN3 for Conservative; TKN0 and TKN1, and small stakes in TKN4, TKN5, TKN6, TKN7 and
+TKN9, for Aggressive.
 
 Or one step at a time:
 
@@ -287,7 +308,8 @@ just vault exit all
   preprod it's a year, so the keeper doesn't have to settle just to show that the manager is
   there. Until then nobody can `exit` without the manager: to test that, lower it with
   `just vault params --escape-minutes N`.
-- `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from.
+- `minswap/deployed/devnet/vault.json` keeps the seed UTxO that the scripts come from. The
+  other vaults have `vault-conservative.json` and `vault-aggressive.json`.
   After a reset of the devnet, `setup` makes a new vault. Its `onChain` has the addresses
   and tokens, for [Porcini](porcini.md#the-vault-vaultts-vault-statets), which reads the
   vault and says what the manager should do next: `just -f porcini/Justfile report vault`.
@@ -308,16 +330,24 @@ devnet's, which everyone knows. [`off-chain/preprod.md`](../off-chain/preprod.md
 found out about preprod beforehand. What differs:
 
 - **Nothing is sent without `--submit`**, except by the keeper, which asks each time, or never with `--yes`.
-- **Pools are named by their token**, `<policyId>.<nameHex>`, and `setup` needs `--pools`.
+- **Pools are named by their token**, `<policyId>.<nameHex>`, and `setup` needs `--pools`. Small
+  stakes are only listed if `--stakes` names them.
 - **Minswap's own batchers fill the orders.** `batch` only waits for them.
 - **No `flow` or `scenario`**, which need our own batcher and traders.
-  The keeper looks every 60 s instead of 15.
+  The keeper looks at one vault every 60 s, and not at each of them.
 - There's no faucet to call: the command says what the wallet misses.
 - `vault.json` is in `minswap/deployed/preprod/`. Like the devnet's it isn't in git, so a new
   clone doesn't know the vault: the [README](../README.md#run-the-web-app-on-preprod) has what
   to put there.
 
-The vault that runs there has one pool, ADA/tUSDM. Its scripts and tokens are in the
+To add another, name its tokens:
+
+```bash
+just vault setup --vault conservative --pools <token>,<token> --submit
+just vault setup --vault aggressive --pools <token>,<token> --stakes <token>,… --submit
+```
+
+Only the Balanced vault is set up there. It started with one pool, ADA/tUSDM. Its scripts and tokens are in the
 [README](../README.md#deployed-on-preprod).
 
 ### The keeper
@@ -328,10 +358,19 @@ runs with `--yes`, which agrees to everything ([below](#without-anyone-there)).
 
 ```bash
 just -f porcini/Justfile dev     # one terminal: what to do (on preprod: `preprod` instead of `dev`, and it needs an hour of history to invest)
-just vault keeper                # another: do it. [--porcini URL] [--every SECONDS] [--yes]
+just vault keeper                # another: do it. [--vault ID] [--porcini URL] [--every SECONDS] [--yes]
 just vault batch                 # a third, on the devnet: fill the orders, when it says `wait` (the trading simulator also does)
 ```
 
+- **One keeper for all the vaults.** It looks at those that are set up in turns, or only at the one
+  of `--vault`, and what it says starts with `[<id>]` if there are several. Don't run two: the
+  vaults share the manager's wallet, and they would spend each other's UTxOs. It only looks which
+  vaults there are when it starts, and doesn't start if one of them can't be opened: it says why,
+  and `--vault` runs it for another one meanwhile.
+- **How often.** A vault that has more to do is asked about again without waiting, after the
+  others had their turn. Otherwise there are 60 s between two looks on preprod, whichever vault
+  they're at, so that three vaults don't take more of an API's requests than one. On the devnet
+  each vault has its turn every minute, as often as Porcini polls there.
 - **Porcini only gives the action, the pools and the amounts.** The keeper builds the
   transaction itself from the chain, with the code of the other commands, and shows what is
   in it: amounts, the least that each order can return, fees, users' orders.
@@ -352,7 +391,8 @@ just vault batch                 # a third, on the devnet: fill the orders, when
   stays in `off-chain/`; on the devnet the same wallet is also the admin.
 
 It trusts Porcini to decide when and how much, within the vault's limits. Porcini listens on
-this machine only, and has to be on the same network: the keeper refuses another one's answer.
+this machine only, and has to be on the same network and answer for the same vault: the keeper
+refuses anything else. A Porcini from before there were several vaults has to be restarted.
 
 #### Without anyone there
 
@@ -373,10 +413,13 @@ and it waits until the vault has reacted. It moves the user, the traders and the
 (the [simulator](devnet-simulation.md), with its trader wallets), and never the vault.
 
 ```bash
-just -f porcini/Justfile dev     # one terminal: decides, at the fast pace
-just vault keeper                # another: answer what it asks
-just vault scenario              # a third: all scenes, or name some: `scenario invest runaway`
+EARN_FIRST=false just -f porcini/Justfile dev     # one terminal: decides, at the fast pace
+just vault keeper --every 15                      # another: answer what it asks
+just vault scenario                               # a third: all scenes, or name some: `scenario invest runaway`
 ```
+
+`runaway` and `return` need `EARN_FIRST=false`: otherwise the vault keeps its position until that
+has [earned its fees](porcini.md#earning-the-fees-first), which takes hours.
 
 | Scene | What happens | It passes when |
 |---|---|---|
@@ -423,24 +466,29 @@ or the order of redeemers: only a real node does.
 
 ## More than one vault
 
-**Planned, not built.** Three vaults, each with its own strategy, for when mainnet gets close.
+Three vaults, each with its own strategy. A vault's id is its strategy's: `conservative`,
+`balanced` or `aggressive`. Any of them can be missing.
 
-The contracts allow it as they are. All the scripts of a vault come from the UTxO that its
+The contracts needed no change for it. All the scripts of a vault come from the UTxO that its
 setup spends, so each has its own params, tokens, shares, and addresses for funds and users'
 orders. `settle`, `rebalance` and `exit` refuse the inputs of another vault, so a transaction
 only ever serves one.
 
-Everything around them knows one vault on each network:
+A strategy is Porcini's settings for a vault, and the vault's [params](#params), which limit them
+on chain. Around the contracts, each part knows the three by their ids:
 
-| Where | What there is now |
+| Where | What it does |
 |---|---|
-| `just vault` | One `vault.json` for each network. `setup --new` makes another vault, and replaces the record of the one before |
-| Porcini | Reads that vault, and decides with one set of settings (`DEFAULT_SETTINGS` in `porcini/src/strategy.ts`, and the [pace](porcini.md#pace)) |
-| Keeper | Follows one Porcini, for that vault |
-| Web app | One card (`frontend/src/lib/vaults.ts`), and the same `vault.json` |
+| `just vault` | `--vault <id>` picks the params, the devnet's pools and the record (`off-chain/vault/vaults.ts`). `setup --new` makes another vault with that id, and replaces its record |
+| The records | In `off-chain/minswap/deployed/<network>/`: `vault.json` is Balanced's, which was there first. The others are `vault-conservative.json` and `vault-aggressive.json` |
+| Porcini | One process and one database for all. `/vaults/<id>/decision` decides with that strategy's settings (`porcini/src/strategies.ts`) |
+| Keeper | [One for all](#the-keeper), in turns |
+| Web app | A card for each (`frontend/src/lib/vaults.ts`). Every order says which vault it's for |
 
-A strategy would be Porcini's settings for a vault, and the vault's params, which limit them
-on chain. What the three strategies are isn't decided here yet.
+**What they share:** the manager's wallet, and with it the manager, admin, treasury and oracle;
+Porcini; and Minswap's pools. So they're separate in what they hold, and not in who runs them. A
+pool that two vaults use has a price feed for each, and their shares of it add up: Balanced's 1%
+and Aggressive's 2% can be 3% of one pool.
 
 ## Open points
 
@@ -470,5 +518,8 @@ on chain. What the three strategies are isn't decided here yet.
 - **On preprod, the vault hasn't traded yet**, going by the transactions in its `vault.json`:
   setup, 10 `settle` with a user's order each, and a change of the params, all on 2026-12-13.
   Sending an order to Minswap's own batchers, and collecting it, is still to be tested.
+- **Conservative and Aggressive have only run in tests**, on the [emulator](#tests-without-a-devnet):
+  two vaults side by side with one keeper, and seven pools at once, which took 30% of a
+  transaction's memory limit at most. Not yet on the devnet or on preprod.
 - On the devnet and on preprod, one key is the manager, the admin, the treasury and the
   oracle. With real money they must be separate, and the admin a multisig.

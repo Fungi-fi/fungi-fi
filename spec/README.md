@@ -24,8 +24,8 @@ against: if the code and the spec disagree, one of them is wrong.
 - [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
   generated project. The project's own protocol is the vault.
 - [`vault.md`](vault.md): the vault that users deposit into, its validators and
-  transactions, and the Minswap orders that it can send. Also what is
-  [planned](vault.md#more-than-one-vault): three vaults, each with its own strategy.
+  transactions, and the Minswap orders that it can send. Also how
+  [three vaults](vault.md#more-than-one-vault), each with its own strategy, live side by side.
 - [`minswap-deployment.md`](minswap-deployment.md): deploying Minswap's DEX V2
   contracts (vendored at `vendor/minswap-dex-v2`) onto the local devnet.
 - [`devnet-tokens.md`](devnet-tokens.md): the test tokens fungi-fi mints

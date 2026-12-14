@@ -17,7 +17,7 @@ In plain words, for anyone new to the project. The exact rules are in [`../spec/
 - **The keeper** carries out what Porcini decides, with the manager's key. It asks a person before each transaction, except with `--yes`, for test networks.
 - **We earn** 10% of the *earnings*, when a position is sold for more than it cost. Each deposit or withdrawal order also pays a flat 1 ADA to whoever fills it, the vault's manager. We never take a cut of the money itself.
 
-Today there is **one vault with one strategy**, on a local devnet and on preprod. Three vaults, each with its own strategy, are planned for when mainnet gets close ([what that takes](../spec/vault.md#more-than-one-vault)).
+There are **three vaults, each with its own strategy**: Conservative, Balanced and Aggressive ([how they live side by side](../spec/vault.md#more-than-one-vault)). So far only Balanced is on preprod. What each does, how it can lose ADA, and every other option are in [`yieldStrategies.md`](../yieldStrategies.md).
 
 **The risks to understand before we use our own ADA:**
 
@@ -134,10 +134,11 @@ It only reads and calculates. It never signs or sends anything.
 | `quote.ts` | "If I deposit / withdraw / zap out this, what do I get, and what's the worst case after slippage?" |
 | `yield.ts` | "How much has each pool actually earned for its LPs lately?" (from Porcini's saved history) |
 | `strategy.ts` | "Which pools are worth it after costs and risk? Where should this ADA go? Is moving worth the fees?" Cautious by default: caps per pool, no tiny positions, no moving unless it clearly pays |
+| `strategies.ts` | "How careful is each of the three vaults?" The settings that `strategy.ts` works with |
 | `vault.ts`, `vault-state.ts` | "What is the vault worth, what does it hold, and which users are waiting?" Read from the chain, with the vault contract's own maths |
 | `decide.ts` | "What should the vault's manager do now?" Collect, settle, sell for a withdrawal, move, invest, or nothing. See it with `just -f porcini/Justfile report vault` |
 
-**The hand-off:** Porcini serves one decision at a time over HTTP (`/vault/decision`). `just vault keeper` reads it, checks it, and builds the transaction.
+**The hand-off:** Porcini serves one decision at a time for each vault over HTTP (`/vaults/<id>/decision`). `just vault keeper` reads it, checks it, and builds the transaction.
 
 **What the numbers teach:**
 - A vault holding only ADA has to swap about half of a deposit into the other token, and swap it back on exit.
