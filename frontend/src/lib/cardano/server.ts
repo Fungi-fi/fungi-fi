@@ -27,6 +27,7 @@ import {
   inline,
   inlineData,
   loadVaultRecord,
+  notOnChain,
   NoVault,
   ORDER_ADA,
   ORDER_FEE,
@@ -34,8 +35,9 @@ import {
   type UserOrder,
   type VaultRecord,
 } from "../fungi/vault";
+import { isVaultId, VAULT_IDS, type VaultId } from "../vaults";
 import { getProvider, type Provider } from "./provider";
-import type { BuildRequest, BuildResponse, SummaryResponse, UserOrderView, VaultInfo } from "./types";
+import type { BuildRequest, BuildResponse, SummaryResponse, UserOrderView, VaultInfo, VaultView } from "./types";
 
 /** Error whose message is safe and useful to show the user. */
 export class UserError extends Error {}
@@ -117,7 +119,7 @@ async function walletContext(
 
   // Wallets spread funds over many addresses, so the CIP-30 list says which
   // addresses to look at; the chain says which of those UTxOs still exist, and
-  // which of the vault's shares the wallet hasn't noticed yet.
+  // which of the vaults' shares the wallet hasn't noticed yet.
   utxos = (await syncWithChain(p, address, utxos)).filter((u) => !recentlySpent.has(UTxO.toOutRefString(u)));
 
   // The dev wallet sends none, and a CIP-30 wallet may give nothing usable: ask the chain.
@@ -129,7 +131,7 @@ async function walletContext(
 
 /**
  * Keep only the wallet UTxOs the provider still sees as unspent, and add those with
- * shares of the vault that the wallet doesn't list. `settle` pays shares out in a
+ * shares of a vault that the wallet doesn't list. `settle` pays shares out in a
  * transaction that the wallet didn't make, so an extension may miss them until it syncs.
  * Only shares are added: a wallet can leave out others on purpose, such as its collateral.
  * If the check itself fails, trust the wallet's list rather than block the user.
@@ -144,8 +146,8 @@ async function syncWithChain(p: Provider, own: Address.Address, utxos: UTxO.UTxO
     const onChain = (await Promise.all([...addresses.values()].map((a) => getUtxosSafe(p, a)))).flat();
     const live = new Set(onChain.map(UTxO.toOutRefString));
     const known = new Set(utxos.map(UTxO.toOutRefString));
-    const shares = shareUnit(p);
-    const missed = shares ? onChain.filter((u) => holds(u, shares) && !known.has(UTxO.toOutRefString(u))) : [];
+    const shares = shareUnits(p);
+    const missed = onChain.filter((u) => shares.some((s) => holds(u, s)) && !known.has(UTxO.toOutRefString(u)));
     return [...(checkAll ? utxos.filter((u) => live.has(UTxO.toOutRefString(u))) : utxos), ...missed];
   } catch (e) {
     console.warn("[fungi-fi] couldn't verify wallet UTxOs against the chain", e);
@@ -153,14 +155,16 @@ async function syncWithChain(p: Provider, own: Address.Address, utxos: UTxO.UTxO
   }
 }
 
-/** The vault's share token, if there's a vault on this network. */
-function shareUnit(p: Provider): string | undefined {
-  try {
-    return loadVaultRecord(p.conn).shareToken;
-  } catch (e) {
-    if (e instanceof NoVault) return undefined;
-    throw e;
-  }
+/** The share token of each vault that there is on this network. */
+function shareUnits(p: Provider): string[] {
+  return VAULT_IDS.flatMap((id) => {
+    try {
+      return [loadVaultRecord(p.conn, id).shareToken];
+    } catch (e) {
+      if (e instanceof NoVault) return [];
+      throw e;
+    }
+  });
 }
 
 async function getUtxosSafe(p: Provider, address: Address.Address | string): Promise<UTxO.UTxO[]> {
@@ -173,7 +177,7 @@ async function getUtxosSafe(p: Provider, address: Address.Address | string): Pro
   }
 }
 
-// ── The vault on chain ───────────────────────────────────────────────────────
+// ── A vault on chain ─────────────────────────────────────────────────────────
 
 interface OrderUtxo {
   utxo: UTxO.UTxO;
@@ -191,8 +195,8 @@ interface VaultOnChain {
 
 const holds = (u: UTxO.UTxO, unit: string) => Assets.getByUnit(u.assets, unit) > 0n;
 
-async function readVault(p: Provider): Promise<VaultOnChain> {
-  const record = loadVaultRecord(p.conn);
+async function readVault(p: Provider, id: VaultId): Promise<VaultOnChain> {
+  const record = loadVaultRecord(p.conn, id);
   const [atVault, atParams, atOrders] = await Promise.all([
     getUtxosSafe(p, record.vaultAddress),
     getUtxosSafe(p, record.paramsAddress),
@@ -203,7 +207,7 @@ async function readVault(p: Provider): Promise<VaultOnChain> {
   const vaultData = vault && inlineData(vault);
   const paramsData = params && inlineData(params);
   if (!vaultData || !paramsData) {
-    throw new NoVault("vault.json names a vault that isn't on this chain. Was the devnet reset? Run `just vault setup` again.");
+    throw notOnChain(id);
   }
   const orders: OrderUtxo[] = [];
   for (const utxo of atOrders) {
@@ -224,30 +228,20 @@ async function readVault(p: Provider): Promise<VaultOnChain> {
   };
 }
 
-async function vaultInfo(p: Provider): Promise<{ info: VaultInfo; vault?: VaultOnChain }> {
+async function vaultInfo(p: Provider, id: VaultId): Promise<{ info: VaultInfo; vault?: VaultOnChain }> {
   let vault: VaultOnChain;
   try {
-    vault = await readVault(p);
+    vault = await readVault(p, id);
   } catch (e) {
     if (e instanceof NoVault) return { info: { status: "missing", message: e.message } };
     throw e;
   }
-  const porcini = await fetchPorciniVault(process.env.PORCINI_URL || "http://127.0.0.1:3000");
-  // It may be following another chain, such as the devnet, on the same port
-  const elsewhere = porcini && porcini.network !== p.conn.network;
-  const live = porcini?.nav && !elsewhere ? BigInt(porcini.nav) : undefined;
+  const live = await fetchPorciniVault(process.env.PORCINI_URL || "http://127.0.0.1:3000", id, p.conn.network);
   const info: VaultInfo = {
     status: "ok",
-    nav: (live ?? vault.datum.nav).toString(),
-    navSource: live !== undefined ? "porcini" : "last-settle",
-    navNote:
-      live !== undefined
-        ? null
-        : elsewhere
-          ? "Porcini is running on another network."
-          : porcini
-            ? (porcini.problem ?? "Porcini has no NAV.")
-            : "Porcini isn't running.",
+    nav: ("nav" in live ? live.nav : vault.datum.nav).toString(),
+    navSource: "nav" in live ? "porcini" : "last-settle",
+    navNote: "note" in live ? live.note : null,
     totalShares: vault.datum.totalShares.toString(),
     cash: vault.cash.toString(),
     paused: vault.paused,
@@ -270,7 +264,21 @@ export async function getSummary(bech32: string, utxoHexes: string[], spent: str
   const p = await getProvider();
   const ctx = await walletContext(p, bech32, utxoHexes, spent);
   const walletAssets = UTxO.totalAssets(ctx.utxos);
-  const { info, vault } = await vaultInfo(p);
+  const views = await Promise.all(VAULT_IDS.map(async (id) => [id, await vaultView(p, ctx, walletAssets, id)] as const));
+  return {
+    provider: p.name,
+    wallet: {
+      lovelace: Assets.lovelaceOf(walletAssets).toString(),
+      tokenCount: countTokens(walletAssets),
+      utxoCount: ctx.utxos.length,
+    },
+    vaults: Object.fromEntries(views) as SummaryResponse["vaults"],
+  };
+}
+
+/** One that isn't set up says so, and doesn't keep the others from showing. */
+async function vaultView(p: Provider, ctx: WalletContext, walletAssets: Assets.Assets, id: VaultId): Promise<VaultView> {
+  const { info, vault } = await vaultInfo(p, id);
   const orders: UserOrderView[] = vault
     ? mine(vault, ctx).map(({ utxo, order }) => ({
         ref: UTxO.toOutRefString(utxo),
@@ -281,14 +289,8 @@ export async function getSummary(bech32: string, utxoHexes: string[], spent: str
       }))
     : [];
   return {
-    provider: p.name,
-    wallet: {
-      lovelace: Assets.lovelaceOf(walletAssets).toString(),
-      shares: (vault ? Assets.getByUnit(walletAssets, vault.record.shareToken) : 0n).toString(),
-      tokenCount: countTokens(walletAssets),
-      utxoCount: ctx.utxos.length,
-    },
-    vault: info,
+    info,
+    shares: (vault ? Assets.getByUnit(walletAssets, vault.record.shareToken) : 0n).toString(),
     orders,
   };
 }
@@ -314,9 +316,11 @@ async function orderScriptRef(p: Provider, record: VaultRecord): Promise<UTxO.UT
 }
 
 export async function buildTx(req: BuildRequest): Promise<BuildResponse> {
+  // Never guess where somebody's Ada goes: a page from before there were several vaults says nothing
+  if (!isVaultId(req.vault)) throw new UserError("Which vault is this for? Reload the page and try again.");
   const p = await getProvider();
   const ctx = await walletContext(p, req.address, req.utxos, stringList(req.spent));
-  const vault = await readVault(p).catch((e) => {
+  const vault = await readVault(p, req.vault).catch((e) => {
     throw e instanceof NoVault ? new UserError(e.message) : e;
   });
   // Read-only client: provider + the user's address. It can build but never sign.

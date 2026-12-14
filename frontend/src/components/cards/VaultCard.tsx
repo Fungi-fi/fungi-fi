@@ -4,13 +4,13 @@ import { Maximize2, Vault as VaultIcon } from "lucide-react";
 
 import type { Vault } from "@/lib/vaults";
 import { FloatingCard } from "@/components/ui/FloatingCard";
-import { PendingOrders, PositionPanel, VaultActions, VaultNotes, VaultStats } from "@/components/vault/parts";
+import { PendingOrders, PositionPanel, VaultActions, VaultNotes, VaultRisks, VaultStats } from "@/components/vault/parts";
 
 /** Compact vault card: its figures, the user's position, deposit/withdraw and waiting orders. Click to expand. */
 export function VaultCard({ vault, index, onExpand }: { vault: Vault; index: number; onExpand: () => void }) {
   return (
     <FloatingCard
-      eyebrow={vault.species}
+      eyebrow={vault.risk}
       title={vault.name}
       icon={<VaultIcon className="size-5" />}
       index={index}
@@ -31,6 +31,7 @@ export function VaultCard({ vault, index, onExpand }: { vault: Vault; index: num
     >
       <div className="space-y-5">
         <p className="text-sm text-bark-light">{vault.blurb}</p>
+        <VaultRisks vault={vault} />
         <VaultStats />
         <VaultNotes />
         <PositionPanel />

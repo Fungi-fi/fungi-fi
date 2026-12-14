@@ -1,11 +1,11 @@
 # Frontend component: the FungiFi web app (Next.js + Evolution SDK)
 # Part of fungi-fi
 #
-# Users deposit into and withdraw from the vault by placing orders, and cancel them
+# Users deposit into and withdraw from the vaults by placing orders, and cancel them
 # (spec/vault.md). It reads the shared ../.env (INDEXER_URL, YACI_ADMIN_URL) on every
-# request, and the vault.json that `just -f off-chain/Justfile vault setup` writes; it
+# request, and the vault files that `just -f off-chain/Justfile vault setup` writes; it
 # imports no code from the other components. Porcini (PORCINI_URL) is optional: it
-# gives the vault's live value.
+# gives the vaults' live value.
 
 # Install dependencies only when needed (node_modules missing, or package.json
 # changed since the last install). Same pattern as off-chain/Justfile.

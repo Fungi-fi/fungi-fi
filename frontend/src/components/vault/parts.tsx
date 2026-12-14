@@ -1,12 +1,12 @@
 "use client";
 
 import { ArrowDownToLine, ArrowUpFromLine, Clock, Wallet, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 
 import { adaToLovelace, formatAda } from "@/lib/cardano/format";
 import { LOVELACE_PER_ADA } from "@/lib/cardano/network";
 import type { UserOrderView } from "@/lib/cardano/types";
-import type { Vault } from "@/lib/vaults";
+import type { Vault, VaultId } from "@/lib/vaults";
 import { TxLink, STAGE_LABEL } from "@/components/cards/shared";
 import { Button, Field, Notice, TextInput } from "@/components/ui/controls";
 import { useWallet } from "@/components/wallet/WalletProvider";
@@ -19,21 +19,36 @@ export const compactNumber = new Intl.NumberFormat("en-US", { notation: "compact
 /** What each order locks on top of its amount: 1 ADA the manager keeps, 2 ADA that come back. */
 export const ORDER_OVERHEAD = 3n * LOVELACE_PER_ADA;
 
+const VaultContext = createContext<VaultId | null>(null);
+
+/** Everything inside is about this vault: its figures, and the orders that are placed. */
+export function VaultScope({ id, children }: { id: VaultId; children: ReactNode }) {
+  return <VaultContext.Provider value={id}>{children}</VaultContext.Provider>;
+}
+
+export function useVaultId(): VaultId {
+  const id = useContext(VaultContext);
+  if (!id) throw new Error("the parts of a vault must be used inside <VaultScope>");
+  return id;
+}
+
 /**
- * The vault, and the connected user's place in it. Shares are valued at the NAV that
+ * The vault in scope, and the connected user's place in it. Shares are valued at the NAV that
  * the server reports: Porcini's live one, or the latest `settle`'s.
  */
 export function useVaultPosition() {
   const { wallet, summary } = useWallet();
-  const vault = summary?.vault.status === "ok" ? summary.vault : null;
+  const id = useVaultId();
+  const view = summary?.vaults[id];
+  const vault = view?.info.status === "ok" ? view.info : null;
   const navL = vault ? BigInt(vault.nav) : 0n;
   const totalShares = vault ? BigInt(vault.totalShares) : 0n;
-  const shares = summary ? BigInt(summary.wallet.shares) : 0n;
+  const shares = view ? BigInt(view.shares) : 0n;
   return {
     connected: Boolean(wallet),
-    loaded: Boolean(summary),
+    loaded: Boolean(view),
     vault,
-    missing: summary?.vault.status === "missing" ? summary.vault.message : null,
+    missing: view?.info.status === "missing" ? view.info.message : null,
     navL,
     totalShares,
     shares,
@@ -43,7 +58,7 @@ export function useVaultPosition() {
     sharesFor: (lovelace: bigint) => (navL > 0n ? (lovelace * totalShares) / navL : 0n),
     /** Lovelace that `n` shares are worth at the NAV (rounded down, as `settle` pays). */
     lovelaceFor: (n: bigint) => (totalShares > 0n ? (n * navL) / totalShares : 0n),
-    orders: summary?.orders ?? [],
+    orders: view?.orders ?? [],
   };
 }
 
@@ -94,17 +109,26 @@ export function VaultStats({ large }: { large?: boolean }) {
 /** Where the NAV comes from, and whether the vault is paused. */
 export function VaultNotes() {
   const { vault, missing } = useVaultPosition();
-  if (missing) return <Notice tone="error">{missing}</Notice>;
+  if (missing) return <Notice>{missing}</Notice>;
   if (!vault) return null;
   return (
     <div className="space-y-2">
       {vault.paused && <Notice tone="error">The vault is paused by its admin: it takes no deposits for now.</Notice>}
       {vault.navSource === "last-settle" && (
         <p className="text-xs text-bark-light">
-          Valued at the latest settle. {vault.navNote} Start Porcini for the live value.
+          Valued at the latest settle. {vault.navNote}
         </p>
       )}
     </div>
+  );
+}
+
+/** How this vault can lose Ada. Shown wherever one can deposit. */
+export function VaultRisks({ vault }: { vault: Vault }) {
+  return (
+    <p className="text-xs leading-relaxed text-bark-light">
+      <span className="font-bold text-amanita">How it can lose ADA:</span> {vault.risks}
+    </p>
   );
 }
 
@@ -135,6 +159,7 @@ type Mode = "deposit" | "withdraw";
 /** Deposit / withdraw tabs and form, or a connect button when no wallet is connected. */
 export function VaultActions() {
   const { wallet, summary, deposit, withdraw, pending, setPickerOpen } = useWallet();
+  const id = useVaultId();
   const { vault, shares, sharesFor, lovelaceFor } = useVaultPosition();
   const [mode, setMode] = useState<Mode>("deposit");
   const [amount, setAmount] = useState("");
@@ -149,7 +174,7 @@ export function VaultActions() {
     summary !== null &&
     (mode === "deposit" ? lovelace + ORDER_OVERHEAD > walletL : (sharesToWithdraw ?? 0n) > shares);
   const invalid = amount !== "" && lovelace === null;
-  const busy = pending && pending.action === mode ? STAGE_LABEL[pending.stage] : undefined;
+  const busy = pending?.vault === id && pending.action === mode ? STAGE_LABEL[pending.stage] : undefined;
   const closed = !vault || (mode === "deposit" && vault.paused);
 
   async function submit(all = false) {
@@ -157,11 +182,11 @@ export function VaultActions() {
     let hash: string | null = null;
     if (mode === "deposit") {
       if (lovelace === null) return;
-      hash = await deposit(lovelace);
+      hash = await deposit(id, lovelace);
     } else {
       const n = all ? "all" : sharesToWithdraw;
       if (n === null || n === 0n) return;
-      hash = await withdraw(n);
+      hash = await withdraw(id, n);
     }
     if (hash) {
       setResult({ mode, hash });
@@ -278,6 +303,7 @@ export function VaultActions() {
 
 function OrderRow({ order }: { order: UserOrderView }) {
   const { cancel, pending } = useWallet();
+  const id = useVaultId();
   const Icon = order.action === "deposit" ? ArrowDownToLine : ArrowUpFromLine;
   return (
     <li className="flex items-center gap-3 rounded-2xl bg-parchment/70 px-3 py-2">
@@ -297,9 +323,9 @@ function OrderRow({ order }: { order: UserOrderView }) {
       <Button
         variant="ghost"
         className="px-3 py-1.5 text-xs"
-        busy={pending?.action === "cancel" ? STAGE_LABEL[pending.stage] : undefined}
+        busy={pending?.vault === id && pending.action === "cancel" ? STAGE_LABEL[pending.stage] : undefined}
         disabled={Boolean(pending)}
-        onClick={() => void cancel([order.ref])}
+        onClick={() => void cancel(id, [order.ref])}
         title={`Cancel: ${formatAda(order.lovelace)} ₳ come back, less the network fee`}
       >
         <X className="size-3.5" /> Cancel
@@ -334,6 +360,3 @@ export function formatShare(part: bigint, whole: bigint): string {
 }
 
 export const lovelaceToAda = (l: bigint) => Number(l) / Number(LOVELACE_PER_ADA);
-
-/** Only so that the detail view can label the vault. */
-export type { Vault };

@@ -1,14 +1,15 @@
 # FungiFi frontend 🍄
 
-The users' side of fungi-fi's vault ([`spec/vault.md`](../spec/vault.md)), built with Next.js 16 and the
+The users' side of fungi-fi's vaults ([`spec/vault.md`](../spec/vault.md)), built with Next.js 16 and the
 [Evolution SDK](https://github.com/IntersectMBO/evolution-sdk). A user can:
 
-- **deposit**: place an order that pays Ada into the vault, for shares;
+- **deposit**: place an order that pays Ada into a vault, for its shares;
 - **withdraw**: place an order that hands shares back, for Ada;
 - **cancel** either one, until it's filled.
 
-The page shows one vault, which is all there is now; three, each with its own strategy, are
-[planned](../spec/vault.md#more-than-one-vault).
+The page has a card for each of the three vaults, [Conservative, Balanced and Aggressive](../yieldStrategies.md),
+with how each can lose Ada. Their shares are separate: those of one vault are worth nothing to another. A vault
+that isn't set up on the network says so, and the others work.
 
 The page doesn't fill orders. The vault's manager does, with `settle`: [Porcini](../spec/porcini.md)
 decides when, and `just vault keeper` builds the transaction and asks before sending it. Shares are minted
@@ -26,7 +27,8 @@ doesn't ask, and then step 6 in another: see the project's
 ```bash
 just -f devnet/Justfile dev                 # 1. the local chain; writes INDEXER_URL into .env
 just -f off-chain/Justfile minswap all      # 2. once per devnet: Minswap, its tokens and pools
-just -f off-chain/Justfile vault setup      # 3. once per devnet: the vault; writes vault.json
+just -f off-chain/Justfile vault setup      # 3. once per devnet: the Balanced vault; writes vault.json.
+                                            #    --vault conservative (or aggressive) for the others
 just -f porcini/Justfile dev                # 4. the vault's live value, and the manager's decisions
 just -f off-chain/Justfile vault keeper     # 5. the manager: settles orders, asking y/n first
 just -f frontend/Justfile dev               # 6. this page, on http://localhost:3001
@@ -62,12 +64,13 @@ Without `INDEXER_URL`, the page uses `NEXT_PUBLIC_CARDANO_NETWORK` or else `CARD
 neither is set. fungi-fi's `.env` sets `CARDANO_NETWORK=preview`, where there's no vault, so for preprod put
 `CARDANO_NETWORK=preprod` in `frontend/.env.local`, with a blank `INDEXER_URL=` if a devnet wrote one
 ([all the steps](../README.md#run-the-web-app-on-preprod)). The page connects CIP-30 browser wallets, and reads
-where the vault is from `off-chain/minswap/deployed/<network>/vault.json`, which isn't in git. Without it, the
-card says that there's no vault.
+where the vaults are from `off-chain/minswap/deployed/<network>/`, which isn't in git: `vault.json` is the Balanced
+one, next to `vault-conservative.json` and `vault-aggressive.json`. Without its file, a card says that there's no
+such vault.
 
 | Variable (in `frontend/.env.local`) | Default | Notes |
 | --- | --- | --- |
-| `PORCINI_URL` | `http://127.0.0.1:3000` | For the vault's live value. Optional |
+| `PORCINI_URL` | `http://127.0.0.1:3000` | For the vaults' live value. Optional |
 | `FUNGI_FI_DIR` | `..` | fungi-fi's root: `.env`, `off-chain/` |
 | `DEV_MNEMONIC`, `DEV_ACCOUNT` | off-chain's `MNEMONIC`, 5 | Devnet only |
 | `BLOCKFROST_PROJECT_ID` | none | Public networks. Without it, the public Koios API |
@@ -79,13 +82,16 @@ card says that there's no vault.
 Browser                                  Next.js route handlers (server)
 ───────                                  ───────────────────────────────
 GET /api/config ──────────────────────►  network, from fungi-fi's .env (devnet if INDEXER_URL)
-wallet address (+ CIP-30 UTxOs) ──────►  /api/wallet: balance, shares, the vault, my orders
+wallet address (+ CIP-30 UTxOs) ──────►  /api/wallet: balance, and for each vault: its value, my shares, my orders
+                                         (every order names its vault)
                                          /api/tx/build: the unsigned order (or cancel)
 CIP-30 signTx, or /api/dev-wallet ◄────  txCbor
 signed tx ────────────────────────────►  /api/tx/submit → provider.submitTx
 ```
 
-- `src/lib/fungi/vault.ts`: where the vault is (`vault.json`), its datums, the order datum, Porcini.
+- `src/lib/vaults.ts`: the three vaults' ids, and the words on their cards. Keep the ids in step with
+  `off-chain/vault/vaults.ts` and `porcini/src/strategies.ts`.
+- `src/lib/fungi/vault.ts`: where a vault is (its record), its datums, the order datum, Porcini.
   A port of `off-chain/vault/data.ts`, since components share no code: keep it in step.
 - `src/lib/cardano/server.ts`: the wallet's context, the summary, and the three transactions.
 - `src/lib/cardano/provider.ts`: Yaci (with the fixes from `off-chain/src/node.ts`), Blockfrost or Koios,

@@ -2,6 +2,7 @@
 
 import { Address, Client, Transaction, TransactionHash, TransactionWitnessSet } from "@evolution-sdk/evolution";
 
+import type { VaultId } from "../vaults";
 import { PUBLIC_CHAINS } from "./network";
 import type {
   ApiError,
@@ -183,12 +184,14 @@ export type TxStage = "building" | "signing" | "submitting";
 /** Build on the server → sign in the wallet → submit through the server. */
 export async function runTransaction(
   wallet: ConnectedWallet,
+  vault: VaultId,
   params: TxParams,
   onStage: (stage: TxStage) => void,
 ): Promise<{ txHash: string; fee: string }> {
   onStage("building");
   const request = {
     ...params,
+    vault,
     address: wallet.address,
     utxos: await wallet.utxos(),
     spent: spentRefs(),

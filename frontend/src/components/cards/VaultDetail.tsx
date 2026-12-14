@@ -4,7 +4,7 @@ import { ArrowDownToLine, ArrowUpFromLine, Minimize2, Vault as VaultIcon, X } fr
 
 import { formatAda } from "@/lib/cardano/format";
 import type { TxAction } from "@/lib/cardano/types";
-import type { Vault } from "@/lib/vaults";
+import { DEFAULT_VAULT, type Vault } from "@/lib/vaults";
 import { FloatingCard } from "@/components/ui/FloatingCard";
 import { useWallet } from "@/components/wallet/WalletProvider";
 import {
@@ -15,6 +15,7 @@ import {
   useVaultPosition,
   VaultActions,
   VaultNotes,
+  VaultRisks,
   VaultStats,
 } from "@/components/vault/parts";
 import { SharePie, SharePieLegend } from "@/components/vault/SharePie";
@@ -38,11 +39,11 @@ const ACTIVITY: Record<TxAction, { icon: typeof X; text: (amount: string) => str
 export function VaultDetail({ vault, onMinimize }: { vault: Vault; onMinimize: () => void }) {
   const { activity } = useWallet();
   const { connected, loaded, shares, totalShares } = useVaultPosition();
-  const history = activity.slice(0, 10);
+  const history = activity.filter((a) => (a.vault ?? DEFAULT_VAULT) === vault.id).slice(0, 10);
 
   return (
     <FloatingCard
-      eyebrow={vault.species}
+      eyebrow={vault.risk}
       title={vault.name}
       icon={<VaultIcon className="size-5" />}
       expanded
@@ -81,6 +82,7 @@ export function VaultDetail({ vault, onMinimize }: { vault: Vault; onMinimize: (
             <VaultStats />
             <VaultNotes />
             <p className="text-sm leading-relaxed text-bark-light">{vault.blurb}</p>
+            <VaultRisks vault={vault} />
           </div>
         </div>
 
@@ -96,7 +98,7 @@ export function VaultDetail({ vault, onMinimize }: { vault: Vault; onMinimize: (
               Sent from this browser
             </p>
             {history.length === 0 ? (
-              <p className="text-sm text-bark-light">No orders from this browser yet.</p>
+              <p className="text-sm text-bark-light">No orders for this vault from this browser yet.</p>
             ) : (
               <ol className="-mx-2 min-h-0 flex-1 space-y-1 overflow-y-auto">
                 {history.map((a) => {

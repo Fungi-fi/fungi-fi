@@ -1,7 +1,7 @@
 import { getSummary, respond, stringList, UserError } from "@/lib/cardano/server";
 import type { WalletRequest } from "@/lib/cardano/types";
 
-/** Balances for the connected wallet and its cellar. */
+/** The connected wallet's balance, and its place in each vault. */
 export async function POST(request: Request) {
   return respond(async () => {
     const body = (await request.json()) as Partial<WalletRequest>;

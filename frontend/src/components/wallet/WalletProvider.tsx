@@ -25,6 +25,7 @@ import {
   type TxStage,
 } from "@/lib/cardano/browser";
 import type { ConfigResponse, SummaryResponse, TxAction, TxParams } from "@/lib/cardano/types";
+import type { VaultId } from "@/lib/vaults";
 
 const WALLET_KEY = "fungi-fi:wallet";
 const LOG_KEY = "fungi-fi:log";
@@ -40,6 +41,8 @@ const DEV_WALLET: InstalledWallet = { key: DEV_WALLET_KEY, name: "Devnet wallet"
 
 export interface ActivityEntry {
   id: string;
+  /** Which vault. Entries from before there were several have none: they're the balanced one's. */
+  vault?: VaultId;
   action: TxAction;
   /** Lovelace for a deposit, shares (or "all") for a withdrawal, the number of orders for a cancel. */
   amount: string;
@@ -59,8 +62,8 @@ interface WalletState {
   refreshing: boolean;
   error: string | null;
   activity: ActivityEntry[];
-  /** Which action is mid-transaction, and at what stage. */
-  pending: { action: TxAction; stage: TxStage } | null;
+  /** Which vault's action is mid-transaction, and at what stage. One at a time: they share the wallet. */
+  pending: { vault: VaultId; action: TxAction; stage: TxStage } | null;
   /** The header's wallet picker; cards open it from their connect button. */
   pickerOpen: boolean;
   setPickerOpen: (open: boolean) => void;
@@ -68,9 +71,9 @@ interface WalletState {
   disconnect: () => void;
   refresh: () => Promise<void>;
   clearError: () => void;
-  deposit: (lovelace: bigint) => Promise<string | null>;
-  withdraw: (shares: bigint | "all") => Promise<string | null>;
-  cancel: (refs: string[]) => Promise<string | null>;
+  deposit: (vault: VaultId, lovelace: bigint) => Promise<string | null>;
+  withdraw: (vault: VaultId, shares: bigint | "all") => Promise<string | null>;
+  cancel: (vault: VaultId, refs: string[]) => Promise<string | null>;
   /** Devnet only: ask the faucet for Ada for the dev wallet. */
   topUp: (ada: number) => Promise<boolean>;
 }
@@ -138,7 +141,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     try {
       const next = await fetchSummary(w);
       setSummary(next);
-      if (next.orders.length > 0) watchUntil.current = Math.max(watchUntil.current, Date.now() + WATCH_FILLED_MS);
+      if (Object.values(next.vaults).some((v) => v.orders.length > 0)) watchUntil.current = Math.max(watchUntil.current, Date.now() + WATCH_FILLED_MS);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -205,17 +208,19 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [wallet, refreshFor]);
 
   const run = useCallback(
-    async (amount: string, params: TxParams): Promise<string | null> => {
+    async (vault: VaultId, amount: string, params: TxParams): Promise<string | null> => {
       if (!wallet) {
         setError("Connect a wallet first.");
         return null;
       }
       const { action } = params;
       setError(null);
-      setPending({ action, stage: "building" });
+      setPending({ vault, action, stage: "building" });
       try {
-        const { txHash, fee } = await runTransaction(wallet, params, (stage) => setPending({ action, stage }));
-        const entry: ActivityEntry = { id: txHash, action, amount, fee, txHash, at: Date.now() };
+        const { txHash, fee } = await runTransaction(wallet, vault, params, (stage) =>
+          setPending({ vault, action, stage }),
+        );
+        const entry: ActivityEntry = { id: txHash, vault, action, amount, fee, txHash, at: Date.now() };
         setActivity((prev) => {
           const next = [entry, ...prev].slice(0, 25);
           localStorage.setItem(LOG_KEY, JSON.stringify(next));
@@ -267,12 +272,13 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       disconnect,
       refresh,
       clearError: () => setError(null),
-      deposit: (lovelace) => run(lovelace.toString(), { action: "deposit", lovelace: lovelace.toString() }),
-      withdraw: (shares) => {
+      deposit: (vault, lovelace) =>
+        run(vault, lovelace.toString(), { action: "deposit", lovelace: lovelace.toString() }),
+      withdraw: (vault, shares) => {
         const amount = shares === "all" ? "all" : shares.toString();
-        return run(amount, { action: "withdraw", shares: amount });
+        return run(vault, amount, { action: "withdraw", shares: amount });
       },
-      cancel: (refs) => run(String(refs.length), { action: "cancel", refs }),
+      cancel: (vault, refs) => run(vault, String(refs.length), { action: "cancel", refs }),
       topUp,
     }),
     [
