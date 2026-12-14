@@ -43,18 +43,24 @@ One command, in one terminal (`scripts/full.mjs`):
 2. starts a new chain, and waits until it makes blocks and the faucet works;
 3. funds the wallets, deploys Minswap, mints the test tokens, creates the 16 pools and
    hands tokens to the 15 traders;
-4. deploys the vault, and a first user (account 5) orders a deposit;
-5. runs Porcini at its fast pace, the keeper, and simulated trading on the vault's pools.
+4. deploys the three vaults ([`yieldStrategies.md`](../yieldStrategies.md)), and a first user
+   (account 5) orders a deposit into each;
+5. runs Porcini at its fast pace, one keeper for all of them, and simulated trading on the
+   vaults' pools.
 
 **The keeper agrees to everything that Porcini decides** (`vault keeper --yes`,
-[`spec/vault.md`](../spec/vault.md#without-anyone-there)). The vault invests once Porcini has
-seen the pools for a few minutes.
+[`spec/vault.md`](../spec/vault.md#without-anyone-there)). The vaults invest once Porcini has
+seen the pools for a few minutes. Porcini looks at each of them once a minute, and only moves a
+position once its fees have paid for that ([why, and what it doesn't hold
+back](../spec/porcini.md#earning-the-fees-first)). With the default deposit and rate that takes hours:
+`--deposit 100000` makes it about ten times as fast, and `EARN_FIRST=false` before the command turns it off.
 
 | Option | Default | |
 |---|---|---|
-| `--pools` | `TKN0,TKN1,TKN2,TKN3` | The ADA pools with trading, which are also the vault's. At most 10 |
-| `--rate` | 40 | Orders per minute, on all of them together |
-| `--deposit` | 10000 | The user's deposit in ADA, next to the vault's own 1,000. 0: none |
+| `--vaults` | `conservative,balanced,aggressive` | Which vaults to deploy. With fewer, there are fewer pools with trading |
+| `--pools` | `TKN0,TKN1,TKN2,TKN3` | The ADA pools of the Balanced vault. At most 10. The other two have [their own](../off-chain/vault/vaults.ts) |
+| `--rate` | 10 for each pool | Orders per minute, on all the vaults' pools together |
+| `--deposit` | 10000 | The user's deposit into each vault in ADA, next to its own 1,000. 0: none |
 | `--replace` | | Don't ask before a running devnet is replaced |
 
 - **What was there before is kept, but no longer used.** The records of the last chain
@@ -65,7 +71,7 @@ seen the pools for a few minutes.
 - If a step of the setup fails, or the chain stops, everything is stopped. Porcini or the
   keeper may stop without the rest.
 - **Logs** are in `devnet/logs/full/`. While it runs, `just vault status`, `just vault
-  withdraw` and `just minswap-simulate status` work from another terminal, in `off-chain/`.
+  withdraw` (with `--vault <id>` for another than Balanced) and `just minswap-simulate status` work from another terminal, in `off-chain/`.
   `just vault scenario` has its own traders, so run `just minswap-simulate stop` first.
 
 ## How off-chain connects to it

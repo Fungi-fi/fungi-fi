@@ -1,14 +1,17 @@
 // A fresh devnet with everything on it, running: `just -f devnet/Justfile full`.
 //
-//   node scripts/full.mjs [--replace] [--pools TKN0,TKN1,TKN2,TKN3] [--rate 40] [--deposit 10000]
+//   node scripts/full.mjs [--replace] [--vaults conservative,balanced,aggressive]
+//                         [--pools TKN0,TKN1,TKN2,TKN3] [--rate N] [--deposit 10000]
 //
 //   --replace    don't ask before a running devnet is replaced
-//   --pools      the ADA pools that are traded on, and that the vault may use (10 at most)
-//   --rate       orders per minute, on all of them together
-//   --deposit    what a first user puts into the vault, in ADA (0: nothing)
+//   --vaults     which vaults there are (yieldStrategies.md): all three, or fewer
+//   --pools      the ADA pools that the balanced vault may use (10 at most). The others have
+//                their own (off-chain/vault/vaults.ts). All of them are traded on
+//   --rate       orders per minute, on all pools together (10 for each pool by default)
+//   --deposit    what a first user puts into each vault, in ADA (0: nothing)
 //
 // It starts a new chain, funds the wallets, deploys Minswap, mints and hands out the test
-// tokens, creates the pools, and deploys the vault. Then it runs Porcini, the keeper (which
+// tokens, creates the pools, and deploys the vaults. Then it runs Porcini, the keeper (which
 // agrees to everything that Porcini decides) and the simulated traders, until Ctrl-C. The
 // chain is gone after that.
 //
@@ -41,10 +44,12 @@ const say = (s) => console.log(bold(`▶ ${s}`));
 
 function usage(msg) {
   if (msg) console.error(msg);
-  console.error("usage: just -f devnet/Justfile full [--replace] [--pools TKN0,TKN1,TKN2,TKN3] [--rate 40] [--deposit 10000]");
+  console.error("usage: just -f devnet/Justfile full [--replace] [--vaults conservative,balanced,aggressive] [--pools TKN0,TKN1,TKN2,TKN3] [--rate N] [--deposit 10000]");
   process.exit(1);
 }
-const opts = { replace: false, pools: "TKN0,TKN1,TKN2,TKN3", rate: "40", deposit: "10000" };
+/** Each vault's id, and the file in off-chain/minswap/deployed/devnet/ that says where it is. */
+const VAULTS = { conservative: "vault-conservative.json", balanced: "vault.json", aggressive: "vault-aggressive.json" };
+const opts = { replace: false, vaults: Object.keys(VAULTS).join(","), pools: "TKN0,TKN1,TKN2,TKN3", rate: undefined, deposit: "10000" };
 for (let i = 2; i < process.argv.length; i++) {
   const name = process.argv[i].replace(/^--/, "");
   if (name === "replace") opts.replace = true;
@@ -53,7 +58,9 @@ for (let i = 2; i < process.argv.length; i++) {
 }
 if (!/^TKN\d+(,TKN\d+)*$/.test(opts.pools)) usage(`bad --pools "${opts.pools}"`);
 if (opts.pools.split(",").length > 10) usage("the vault has 10 pools at most");
-if (!(Number(opts.rate) > 0)) usage(`bad --rate "${opts.rate}"`);
+const vaults = [...new Set(opts.vaults.split(","))];
+for (const id of vaults) if (!Object.hasOwn(VAULTS, id)) usage(`unknown vault "${id}": they are ${Object.keys(VAULTS).join(", ")}`);
+if (opts.rate !== undefined && !(Number(opts.rate) > 0)) usage(`bad --rate "${opts.rate}"`);
 if (!/^\d+$/.test(opts.deposit)) usage(`bad --deposit "${opts.deposit}": whole ADA`);
 
 const PORT = process.env.PORT?.trim() || "3000";
@@ -349,24 +356,31 @@ async function main() {
   await step("fund the deployment's wallets", just("off-chain", "minswap", "wallets"));
   await step("deploy Minswap, mint the tokens and create the pools", just("off-chain", "minswap", "all"));
   await step("hand out tokens to the traders", just("off-chain", "minswap-traders", "distribute", "--submit"));
-  await step("deploy the vault", just("off-chain", "vault", "setup", "--pools", opts.pools, "--escape-minutes", "120"));
+  for (const id of vaults) {
+    const pools = id === "balanced" ? ["--pools", opts.pools] : [];
+    await step(`deploy the ${id} vault`, just("off-chain", "vault", "setup", "--vault", id, ...pools, "--escape-minutes", "120"));
+  }
+  const pools = [...new Set(vaults.flatMap((id) => JSON.parse(readFileSync(join(DEPLOYED, "devnet", VAULTS[id]), "utf8")).pools))];
+  const rate = opts.rate ?? String(10 * pools.length);
   // Before the trading: the user is one of the traders
-  if (opts.deposit !== "0") await step("a user orders a deposit, which the keeper will fill", just("off-chain", "vault", "deposit", opts.deposit));
+  if (opts.deposit !== "0") {
+    for (const id of vaults) await step(`a user orders a deposit into the ${id} vault, which the keeper will fill`, just("off-chain", "vault", "deposit", opts.deposit, "--vault", id));
+  }
 
   say("start Porcini, the keeper and the traders");
   serve("porcini", just("porcini", "dev"));
   await porciniAnswers();
   simulator = true;
-  await step("start the traders", just("off-chain", "minswap-simulate", "start", "--token", opts.pools, "--rate", opts.rate));
+  await step("start the traders", just("off-chain", "minswap-simulate", "start", "--token", pools.join(","), "--rate", rate));
   serve("keeper", just("off-chain", "vault", "keeper", "--yes", "--porcini", `http://127.0.0.1:${PORT}`));
 
   say(`everything runs, after ${Math.round((Date.now() - started) / 1_000)} s. Ctrl-C stops all of it, and the chain is gone then.
-    Porcini    http://127.0.0.1:${PORT}/vault/decision   (also /pools, /vault, /health)
+    Porcini    http://127.0.0.1:${PORT}/vaults/${vaults[0]}/decision   (also /vaults, /strategies, /pools, /health)
     chain      http://localhost:8080/api/v1/
-    the vault  just -f off-chain/Justfile vault status
+    the vaults just -f off-chain/Justfile vault status --vault ${vaults[0]}   (or: ${vaults.slice(1).join(", ") || "no others"})
     trades     just -f off-chain/Justfile minswap-simulate status   (or: logs -f)
     logs       ${show(LOGS)}/
-  The vault invests once Porcini has seen the pools for a few minutes.`);
+  The vaults invest once Porcini has seen the pools for a few minutes.`);
   await Promise.race([chain.end, new Promise((done) => (wake = done, stopping && done()))]);
   if (!stopping) throw new Error(`the chain stopped (${chain.ended}):\n${chain.last.join("\n")}`);
   return 0;

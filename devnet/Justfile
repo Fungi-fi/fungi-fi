@@ -15,7 +15,7 @@
 #               create/redeem) and write its connection details into ../.env
 #               (INDEXER_URL / INDEXER_PORT / YACI_ADMIN_URL). Off-chain
 #               components read those and connect automatically.
-#   just full   a new devnet with Minswap, the vault, Porcini, an automatic
+#   just full   a new devnet with Minswap, the vaults, Porcini, an automatic
 #               keeper and simulated traders on it, all running.
 #
 # EVERY yaci-devkit command, even `yaci-devkit --version`, first kills the devnet that
@@ -46,11 +46,11 @@ dev:
 
 # A NEW devnet with everything on it, running, from one command: it funds the
 # wallets, deploys Minswap, mints and hands out the test tokens, creates the pools,
-# deploys the vault, and then runs Porcini, the keeper (which agrees to everything that
+# deploys the three vaults, and then runs Porcini, the keeper (which agrees to everything that
 # Porcini decides) and simulated traders. Long-running: Ctrl-C stops all of it, and the
 # chain is gone then. See ./README.md.
-#   just full [--replace] [--pools TKN0,TKN1,TKN2,TKN3] [--rate 40] [--deposit 10000]
-# A new devnet with Minswap, the vault, Porcini, an automatic keeper and traders, all running
+#   just full [--replace] [--vaults conservative,balanced,aggressive] [--pools TKN0,TKN1,TKN2,TKN3] [--rate N] [--deposit 10000]
+# A new devnet with Minswap, the vaults, Porcini, an automatic keeper and traders, all running
 full *args:
     @node scripts/full.mjs {{args}}
 
