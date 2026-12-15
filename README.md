@@ -26,6 +26,10 @@ There are docs and instructions for running all of the different scenarios in th
 | David Hawkins | Porcini: the pool indexer and the manager's decisions |
 | Rhys Morgan | The vault: validators, transactions and setup |
 
+## Pitch deck
+
+Our hackathon pitch: [FungiFi hackathon pitch (PDF)](FungiFi%20hackathon%20pitch.pdf).
+
 ## Project overview
 
 - **The vault** (`on-chain/validators/enoki/`, [`spec/vault.md`](spec/vault.md)). Aiken validators hold the pooled ADA and LP tokens, mint and burn the shares, and accept deposit and withdrawal orders. The manager fills these orders with `settle` at the vault's net asset value (NAV), and moves funds between pools with `rebalance`.
