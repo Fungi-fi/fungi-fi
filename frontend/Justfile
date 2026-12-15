@@ -21,11 +21,11 @@ test: _install
     @npm run --silent typecheck
     @npm run --silent lint
 
-# The dev server on http://localhost:3001 (Porcini has 3000). Long-running: Ctrl-C to stop.
+# The dev server on http://localhost:3100 (Porcini has 3000). Long-running: Ctrl-C to stop.
 dev: _install
     npm run --silent dev
 
-# Serve the production build on http://localhost:3001.
+# Serve the production build on http://localhost:3100.
 start: build
     npm run --silent start
 

@@ -25,9 +25,30 @@
 
 ---
 
-## 2. Command sheet: run his setup locally
+## 2. Command sheet: run the whole stack locally
 
-Use **Git Bash** (the commands use Unix syntax). You need **two terminals** (three once Porcini runs). Make sure the folder is on the `porcini` branch: `git -C ~/alwaystrue_hackathon/fungi-fi branch --show-current`.
+The whole thing runs on your own machine: a private blockchain (the devnet), Minswap and its pools, our vault, simulated traders, Porcini (the brain), the keeper (the manager's hands) and the website.
+
+```
+ website (frontend, :3100) ──orders──►  vault's order address  ◄──settle── keeper ◄──advice── Porcini (:3000)
+        │                                                          │                          ▲
+        └── devnet wallet (account 5 or DEV_ACCOUNT) ──────────────┴──── devnet (:8080) ──────┘ pool snapshots
+                                                                         ▲
+                                              simulator: 15 traders + batcher trade on the pools
+```
+
+Use **Git Bash** for everything (the commands use Unix syntax). All paths below start from `~/alwaystrue_hackathon/fungi-fi`.
+
+### Which branch
+
+Use **`minswap`**: it has the vault, Porcini, the keeper, the website (merged in PR #2) and the Windows devnet (`windows-devnet`, merged in `f61abf4`).
+
+```bash
+cd ~/alwaystrue_hackathon/fungi-fi
+git switch minswap && git pull
+```
+
+Check: `just -f devnet/Justfile --list` should show `dev-docker`. If it doesn't, your copy of `minswap` is older than that merge: `git merge windows-devnet`.
 
 ### Install once
 
@@ -37,19 +58,19 @@ Use **Git Bash** (the commands use Unix syntax). You need **two terminals** (thr
 | just | `just --version` | `winget install Casey.Just` |
 | Aiken | `aiken --version` | aiken-lang.org |
 | Docker Desktop | `docker ps` (Docker must be running) | docker.com |
-| Yaci DevKit (Docker version) | `ls ~/yaci-devkit` (the zip may add a `yaci-devkit-0.12.0` folder inside; that's fine) | Download the zip from https://github.com/bloxbean/yaci-devkit/releases and unzip it to `~/yaci-devkit` |
+| Yaci DevKit (Docker version) | `ls ~/yaci-devkit` (a nested `yaci-devkit-0.12.0` folder inside is fine) | Download the zip from https://github.com/bloxbean/yaci-devkit/releases and unzip it to `~/yaci-devkit` (or set `YACI_DEVKIT_HOME`) |
 
 The npm version of Yaci DevKit (`npm install -g @bloxbean/yaci-devkit`) is what Rhys uses, but it only works on Mac and Linux. On Windows it fails with `Unsupported platform: win32`, so use the Docker version.
 
-### Set up the project once
+Each component installs its own npm packages the first time you run one of its `just` commands.
 
-None of these exist yet on this machine.
+### Set up the project once
 
 ```bash
 cd ~/alwaystrue_hackathon/fungi-fi
 
 # 1. Minswap's own contracts (git doesn't download them for you)
-rmdir vendor/minswap-dex-v2
+rmdir vendor/minswap-dex-v2 2>/dev/null
 git clone https://github.com/minswap/minswap-dex-v2 vendor/minswap-dex-v2
 git -C vendor/minswap-dex-v2 checkout c3293ad
 
@@ -60,7 +81,34 @@ echo 'MNEMONIC=test test test test test test test test test test test test test 
 just build-on-chain
 ```
 
-### Every time: terminal 1, start the local blockchain
+Optional, for the website: `cp frontend/.env.example frontend/.env.local`. Every value in it is optional (see [The website](#terminal-5-the-website)).
+
+### Mac/Linux shortcut: everything at once
+
+`just -f devnet/Justfile full` makes a **new** devnet and runs it all from one command: it funds the wallets, deploys Minswap and the pools, hands out tokens, deploys the vault, then runs Porcini, the keeper (`--yes`) and the simulator. Ctrl-C stops all of it, and the chain is gone then. Start the website next to it (terminal 5 below). See `devnet/README.md`, "Everything at once".
+
+It needs the npm `yaci-devkit`, so **it doesn't work on Windows**: there, follow the terminals below.
+
+### The terminals at a glance
+
+| Terminal | Runs | Started with | Needed for |
+|---|---|---|---|
+| 1 | the devnet | `just -f devnet/Justfile dev-docker` | everything |
+| 2 | one-off commands, and the simulator (in the background) | `cd off-chain` | setup, trading, batching |
+| 3 | Porcini | `just -f porcini/Justfile dev` | the vault's live value, the keeper's decisions |
+| 4 | the keeper | `cd off-chain && just vault keeper` | filling users' deposits and withdrawals |
+| 5 | the website | `just -f frontend/Justfile dev` | http://localhost:3100 |
+
+| Port | What |
+|---|---|
+| 8080 | Yaci Store: the devnet's Blockfrost-style API (`INDEXER_URL`) |
+| 10000 | Yaci's admin API: genesis and the faucet (`YACI_ADMIN_URL`) |
+| 3000 | Porcini |
+| 3100 | the website |
+| 3001 | the devnet's Cardano node (node-to-node). Taken: that's why the website isn't on it |
+| 5173 | Yaci Viewer: a block explorer for the devnet, in your browser |
+
+### Terminal 1: start the local blockchain (every time)
 
 Start Docker Desktop first. Then:
 
@@ -69,65 +117,174 @@ cd ~/alwaystrue_hackathon/fungi-fi
 just -f devnet/Justfile dev-docker
 ```
 
-This writes the connection details into `.env` and opens the Yaci shell. In the shell:
+This writes the connection details (`INDEXER_URL`, `YACI_ADMIN_URL`) into `.env` and opens the Yaci shell. In the shell:
 
 - On a fresh chain (first time, or after a full reset), type `create-node -o --start`.
 - On later days, type `start`.
 
 Wait until blocks are being produced, then leave it running. To check it's up: `curl http://localhost:8080/api/v1/epochs/latest` should return JSON.
 
-To stop it: type `exit` in the shell, then run `just -f devnet/Justfile stop-docker`.
+Every other component finds the devnet through `.env`. You never copy URLs around.
+
+To stop it: type `exit` in the shell, then `just -f devnet/Justfile stop-docker` (this also blanks the URLs in `.env`, so the website then falls back to preprod).
 
 (On Mac/Linux, Rhys runs `just -f devnet/Justfile dev`, then `yaci-devkit` → `devnet` → `start`. It's the same chain on the same ports.)
 
-### Once per fresh chain: terminal 2, deploy everything
+### Terminal 2: deploy everything (once per fresh chain)
 
 ```bash
 cd ~/alwaystrue_hackathon/fungi-fi/off-chain
-just minswap wallets          # gives the deployment wallets ADA from the faucet
-just minswap all              # deploys Minswap, mints test tokens, creates the 11 pools
-just minswap-traders distribute                    # dry run: prints a seed
+just minswap wallets                                     # gives the deployment wallets ADA from the faucet
+just minswap all                                         # deploys Minswap, mints test tokens, creates the 11 pools
+just minswap-traders distribute                          # dry run: prints a seed
 just minswap-traders distribute --seed <SEED> --submit   # hands tokens to the 15 trader wallets
+just vault setup                                         # the vault on ADA/TKN0 and ADA/TKN1, with 1,000 ADA
+just vault status                                        # check: params, NAV, shares, nothing in flight
 ```
 
-Each step remembers what it did, so re-running is safe.
+- `vault setup` writes `off-chain/minswap/deployed/devnet/vault.json`. Porcini and the website read it to find the vault.
+- Each step remembers what it did, so re-running is safe.
+- After rebuilding the contracts (`just build-on-chain`), run `just vault setup` again: it upgrades the vault in place, or makes a new one if it has to (see `spec/vault.md`, "On the devnet").
 
-### Run the trading simulator (like his test)
+Optional, to watch the vault work once end to end before adding the website: `just vault flow` runs every operation once (deposit, settle, zap in, batch, collect, withdraw…), with checks.
 
-From `~/alwaystrue_hackathon/fungi-fi/off-chain`. `minswap-simulate` always needs a command word (`run`, `start`, `status`, `logs`, `stop`). On its own it only prints its usage.
+### Terminal 2: the trading simulator (so pools earn fees)
+
+Pools only earn fees when people trade, and Porcini only invests in pools with at least an hour of trading history. So start the simulator early and leave it running.
+
+`minswap-simulate` always needs a command word (`run`, `start`, `status`, `logs`, `stop`). On its own it only prints its usage.
 
 ```bash
-just minswap-simulate run --minutes 3     # in the foreground; prints his summary at the end
-# or in the background (keeps trading until you stop it):
-just minswap-simulate start               # prints "simulator started: pid …" and gives you the prompt back
+cd ~/alwaystrue_hackathon/fungi-fi/off-chain
+just minswap-simulate start               # in the background, until you stop it; returns the prompt
 just minswap-simulate status              # running? how many orders so far
 just minswap-simulate logs -f             # watch trades live (Ctrl+C stops watching, not the simulator)
 just minswap-simulate stop                # finishes pending orders, then prints the summary (can take a minute)
+just minswap-simulate run --minutes 3     # or: in the foreground, with a summary at the end
 ```
 
-`start` runs the simulator invisibly in the background: no window, and its output goes to `off-chain/minswap/deployed/devnet/simulator/service.log`. Use `status` or `logs` to see what it's doing.
+- It trades on ADA/TKN0 by default (`--token TKN1` for the vault's other pool), with traders 5–19 and the batcher (account 1).
+- `start` runs invisibly: no window, and its output goes to `off-chain/minswap/deployed/devnet/simulator/service.log`.
+- The simulator and the vault both use the pools and the batcher. If a vault command fails because "an input is gone", run it again, or stop the simulator for a moment.
+
+### Terminal 3: Porcini (the brain)
+
+```bash
+cd ~/alwaystrue_hackathon/fungi-fi
+POLL_INTERVAL=30s just -f porcini/Justfile dev   # http://localhost:3000; waits for the devnet first
+```
+
+Check it: `curl localhost:3000/health`, and `curl localhost:3000/vault` (the vault's NAV, holdings and waiting orders). Or, in plain text: `just -f porcini/Justfile report vault` says what the manager should do now. More URLs and checks are in [section 3](#3-porcini-what-were-building).
+
+Porcini is optional for the website: without it, the site shows the vault's value at the latest settle. But the keeper needs it.
+
+### Terminal 4: the keeper (the manager's hands)
+
+Deposits and withdrawals from the website are **orders**. Nothing happens to them until the vault's manager runs `settle`. The keeper does that, and the rest of the manager's job (investing, collecting, cancelling stuck orders), as Porcini decides:
+
+```bash
+cd ~/alwaystrue_hackathon/fungi-fi/off-chain
+just vault keeper                 # options: --porcini http://127.0.0.1:3000 --every 15
+```
+
+- It shows each transaction (amounts, fees, users' orders) and **asks before sending it**: `y` sends, `n` skips it for 5 minutes, `q` or Ctrl-C quits. If a price is too old, publishing a new one is its own question: answer `y`.
+- **Unattended:** `just vault keeper --yes` agrees to everything Porcini decides, and prints what it sent. Devnet only: that's how website orders get filled without you at the keyboard.
+- It signs as account 4 (manager, admin and oracle on the devnet).
+- When it says **`wait`**, the vault has orders on Minswap. While the simulator runs, its batcher fills them for you, as Minswap's batchers would on a real network. With the simulator stopped, fill them yourself in terminal 2:
+
+  ```bash
+  just vault batch
+  ```
+
+- **Without the keeper**, do the manager's steps by hand in terminal 2: `just vault prices`, then `just vault settle` fills every waiting order.
+
+### Terminal 5: the website
+
+```bash
+cd ~/alwaystrue_hackathon/fungi-fi
+just -f frontend/Justfile dev      # http://localhost:3100
+```
+
+- The header badge should say **Local devnet**. It does whenever `INDEXER_URL` is set in `.env`; otherwise the site uses preprod.
+- Browser wallets (Lace, Eternl) can't reach a local chain. So on the devnet the wallet menu offers **Devnet wallet**: the server signs for account 5 of the `MNEMONIC` in `off-chain/.env.local`, the same user as `just vault deposit`. It's refused on any other network.
+- **While the simulator runs, use another account for the website.** The simulator trades from accounts 5–19, and two programs spending from the same wallet clash. Put this in `frontend/.env.local`, then restart the website:
+
+  ```bash
+  DEV_ACCOUNT=20
+  ```
+
+  (and add `--account 20` to the vault CLI's user commands, e.g. `just vault deposit 50 --account 20`, if you want them to act as the same user).
+
+| `frontend/.env.local` | Default | What |
+|---|---|---|
+| `DEV_ACCOUNT` | `5` | Which account the devnet wallet uses |
+| `DEV_MNEMONIC` | `MNEMONIC` from `off-chain/.env.local` | Its phrase. Never a real one |
+| `PORCINI_URL` | `http://127.0.0.1:3000` | For the vault's live value |
+
+### A user's journey, end to end
+
+With terminals 1–5 running:
+
+1. Open http://localhost:3100, open the wallet menu, choose **Devnet wallet**.
+2. In the wallet menu, **Get 1,000 ADA from the devnet faucet**. The balance shows in the header after a few seconds.
+3. **Deposit** 100 ADA, then **Place deposit order**. It shows under *Your waiting orders*. It locks 103 ADA: 1 ADA is the manager's fee, and 2 ADA come back with your shares.
+4. In the keeper (terminal 4), answer `y` to the **settle** (or run `just vault settle` in terminal 2). Within about 10 s the order disappears and *Your position* shows your shares and what they're worth.
+5. **Withdraw** an ADA value (or **Withdraw all**), and settle again: the ADA comes back to the wallet.
+6. Place an order and **Cancel** it before a settle: everything comes back, less the network fee.
+
+Cross-check from the manager's side: `just vault status` (terminal 2) and `curl localhost:3000/vault`.
 
 ### Optional: try things by hand
 
 ```bash
-just minswap-user-flow --plan            # what a full user journey would do (prints only)
+cd ~/alwaystrue_hackathon/fungi-fi/off-chain
+just vault deposit 100                   # a user (account 5) places a deposit order
+just vault withdraw all                  # … or a withdrawal of all its shares
+just vault cancel-order                  # … or cancels its orders
+just vault send zap-in TKN0 200          # the manager invests 200 ADA in ADA/TKN0; then `just vault batch`, `just vault collect`
+just minswap-user-flow --plan            # what a full Minswap user journey would do (prints only)
 just minswap-user-flow                   # do it for real with trader wallet 5
-just minswap-user-flow --script          # the same, with the placeholder contract as the owner
 just minswap-traders balances            # who holds what
 just minswap-tokens list                 # the test tokens and their IDs
 just minswap-liquidity pool ada <policyId>.<nameHex>   # one pool's balances and fees
 ```
 
+The vault's full command list is at the top of `off-chain/vault/cli.ts` and in `spec/vault.md`.
+
 ### Wallets (all from the one phrase above)
 
 | Account | Who |
 |---|---|
-| 0 | admin: deploys Minswap, sets fees |
-| 1 | batcher: fills everyone's orders. Never trade from it |
-| 2 | holds the published contracts. Never spend from it |
+| 0 | Minswap admin: deploys Minswap, sets fees |
+| 1 | batcher: fills everyone's Minswap orders (the simulator's and `vault batch`). Never trade from it |
+| 2 | holds Minswap's published contracts. Never spend from it |
 | 3 | liquidity provider: minted the tokens, created the pools |
-| 4 | **fungi-fi's own wallet**. Pays the fees for the placeholder contract |
+| 4 | **fungi-fi**: the vault's manager, admin, treasury and price oracle (the keeper signs as it) |
+| 5 | the vault CLI's user, the website's devnet wallet by default, and a simulated trader |
 | 5–19 | the 15 simulated traders |
+| 20+ | free: use one for the website while the simulator runs (`DEV_ACCOUNT=20`) |
+
+### Start again from a fresh chain
+
+`create-node -o` wipes the chain. `start`, `exit` and `stop-docker` keep it. After a wipe, the tools still remember the old chain in `off-chain/minswap/deployed/devnet/` and trust those records, so steps get skipped and later ones fail (e.g. `the liquidity provider holds 0 TKN0`).
+
+To tell whether the records belong to this chain, look up Minswap's first transaction. `404` means they're from an old chain:
+
+```bash
+cd ~/alwaystrue_hackathon/fungi-fi
+curl -s -o /dev/null -w "%{http_code}\n" localhost:8080/api/v1/txs/$(node -p "require('./off-chain/minswap/deployed/devnet/state.json').initTx")
+```
+
+Then clear them:
+
+```bash
+cd ~/alwaystrue_hackathon/fungi-fi
+just -f off-chain/Justfile minswap-simulate stop 2>/dev/null
+rm -rf off-chain/minswap/deployed/devnet       # Minswap, traders, simulator and vault.json (or mv it aside to keep a copy)
+rm -f porcini/porcini.sqlite*                  # Porcini's pool history from the old chain
+```
+
+Then redo "deploy everything", and restart Porcini. The website needs no reset: reload the page.
 
 ### If something breaks
 
@@ -137,11 +294,29 @@ just minswap-liquidity pool ada <policyId>.<nameHex>   # one pool's balances and
 | `Missing configuration: MNEMONIC` | Redo setup step 2 (the file must be `off-chain/.env.local`) |
 | `blueprint/plutus.json is missing` | `just build-on-chain` from the project root |
 | `INDEXER_URL is not set` | Terminal 1 isn't running |
-| Weird errors after wiping the chain | The tools remember the old chain: `rm -rf off-chain/minswap/deployed/devnet`, then rerun "deploy everything" |
+| `just dev-docker`: "Justfile does not contain recipe" | Your `minswap` predates the Windows merge: see [Which branch](#which-branch) |
+| Weird errors after wiping the chain | See [Start again from a fresh chain](#start-again-from-a-fresh-chain) |
+| `the liquidity provider holds 0 TKN0` (or any TKNn), or `every test token is already minted` / `params.json already exists` on a new chain | The records are from a wiped chain: see [Start again from a fresh chain](#start-again-from-a-fresh-chain) |
+| `just minswap all` stopped partway | Run it again: each step checks the chain and skips what's done |
 | `trader account N already holds …` | Tokens were already handed out on this chain. That's fine |
 | `minswap-simulate` prints only `usage: …` | Add the command word, e.g. `just minswap-simulate start` |
 | `the simulator already runs (pid …)` | It's still going, or still finishing its last orders after `stop`/`--minutes`. Check with `status`, and wait or `stop` it |
 | `No Yaci DevKit Docker distribution …` | Unzip the Yaci DevKit zip to `~/yaci-devkit` (a nested `yaci-devkit-<version>` folder is fine), or set `YACI_DEVKIT_HOME` |
+| `the vault isn't on this chain: run its setup first` | `just vault setup` (terminal 2) |
+| A vault command: an input is gone / `BadInputsUTxO` | Someone else (usually the simulator) used the pool or wallet first. Run it again |
+| `… price is … s old, over the limit` | `just vault prices`, then retry (the keeper offers this itself) |
+| Keeper: `wait` for a long time | Nothing is filling the vault's Minswap orders: start the simulator, or run `just vault batch`. After 10 minutes it proposes `cancel` instead |
+| Keeper can't reach Porcini | Start terminal 3, or pass `--porcini http://127.0.0.1:3000` |
+| Website: "Can't reach the chain" | Terminal 1 isn't running, or not producing blocks yet |
+| Website: header says *Preprod testnet* | `.env` has no `INDEXER_URL`: start the devnet with `dev-docker`, then reload |
+| Website: "There's no vault on this devnet yet" | `just vault setup`, then reload |
+| Website: "vault.json names a vault that isn't on this chain" | The chain was wiped: see [Start again from a fresh chain](#start-again-from-a-fresh-chain) |
+| Website: no *Devnet wallet* in the menu | `off-chain/.env.local` has no `MNEMONIC` (or set `DEV_MNEMONIC` in `frontend/.env.local`) |
+| Website: "Valued at the latest settle. Porcini isn't running." | Start terminal 3 for the live value. Everything else works without it |
+| Website: an order stays under *Your waiting orders* | Nobody has settled yet: say `y` to the keeper's settle, or `just vault settle` |
+| Website: deposits fail with "Your wallet hasn't caught up…" while the simulator runs | The website's account is also a trader: set `DEV_ACCOUNT=20` (see [Terminal 5](#terminal-5-the-website)) |
+| Port 3000 or 3100 already in use | Another Porcini or website is still running: stop it (Ctrl+C in its terminal) |
+| Website: `EADDRINUSE … :::3001` | Your checkout predates the move to port 3100 (the devnet's node holds 3001): pull, or run `npx next dev -p 3100` in `frontend/` |
 
 ---
 
@@ -155,7 +330,7 @@ just minswap-liquidity pool ada <policyId>.<nameHex>   # one pool's balances and
 | The **transactions** that move funds in and out of Minswap | |
 | The **one-command devnet init** | |
 
-**The brain, piece by piece** (on the `porcini` branch, spec in `spec/porcini.md`):
+**The brain, piece by piece** (in `porcini/src/`, spec in `spec/porcini.md`):
 
 | Piece | Answers the question |
 |---|---|
@@ -168,10 +343,10 @@ just minswap-liquidity pool ada <policyId>.<nameHex>   # one pool's balances and
 
 **The hand-off:** the brain outputs a list of actions (`deposit` / `withdraw` / `zap-out` + pool + exact amounts). It uses the same field names as Rhys's transaction code, so his code can carry them out directly.
 
-**Status: first version built and committed (`16a1919`, "Porcini initial decision logic").**
-- The `porcini` branch has all of `minswap` merged in (merge commit `2c765fb`, no conflicts), so the main folder on `porcini` has both Rhys's Minswap tools and the brain.
-- The old second folder, `../fungi-fi-porcini`, is on `master` and has no Porcini code. Don't use it. To remove it: `git worktree remove ../fungi-fi-porcini`.
-- 76 tests pass (`just -f porcini/Justfile test`), and the typecheck is clean.
+**Status:**
+- Everything is on the `minswap` branch: Rhys's Minswap tools and vault, the brain, the keeper (`just vault keeper`, which carries out the brain's decisions), the website (`frontend/`, merged in PR #2), and the Windows devnet (`windows-devnet`).
+- The old second folder, `../fungi-fi-porcini`, is on `master` (only the initial commit). Don't use it. To remove it: `git worktree remove ../fungi-fi-porcini`.
+- Its tests: `just -f porcini/Justfile test`.
 
 **One thing the numbers taught us already:**
 - A vault holding only ADA has to swap about half of a deposit into the other token, and swap it back on exit.
@@ -180,7 +355,7 @@ just minswap-liquidity pool ada <policyId>.<nameHex>   # one pool's balances and
 
 ### Run Porcini against the devnet
 
-After "deploy everything". Everything runs from the same folder. Porcini finds the deployment record and `.env` there by itself:
+This is terminals 2 and 3 of the [command sheet](#the-terminals-at-a-glance), on their own: what you need to test the brain without the vault's keeper or the website. Start them after "deploy everything". Porcini finds the deployment record, `vault.json` and `.env` by itself:
 
 ```bash
 # terminal 2: trading, so pools earn fees (returns straight away; runs in the background)
@@ -313,4 +488,9 @@ How to read it:
 | Growth index | Value of one LP token. It only goes up from fees, so its growth = LP earnings |
 | APY | Yearly return if the recent rate continued |
 | Vault share | Your slice of the whole vault, like a fund unit |
+| NAV | Net asset value: what the whole vault is worth in ADA. Shares are bought and sold at it |
+| Vault order | A user's deposit or withdrawal, waiting at the vault's order address until it's filled or cancelled |
+| Settle | The manager's transaction that values the vault and fills every waiting order at that NAV |
+| Keeper | `just vault keeper`: carries out what Porcini decides (settle, invest, collect…), asking before each transaction, or agreeing to all of them with `--yes` |
+| Devnet wallet | The website's wallet on the devnet only: the server signs with the test phrase, since browser wallets can't reach a local chain |
 | High-water mark | Your best value so far. We only charge on profit above it |

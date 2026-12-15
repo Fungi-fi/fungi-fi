@@ -49,7 +49,7 @@ test-porcini:
     @just -f porcini/Justfile test
 
 # --- Frontend (Next.js) ---
-# Run the dev server (long-running) on http://localhost:3001: `just -f frontend/Justfile dev`.
+# Run the dev server (long-running) on http://localhost:3100: `just -f frontend/Justfile dev`.
 build-frontend:
     @echo '{{BOLD + CYAN}}▶ frontend · building · Next.js{{NORMAL}}'
     @just -f frontend/Justfile build

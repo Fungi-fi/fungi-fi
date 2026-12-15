@@ -97,6 +97,27 @@ Prefer the Docker distribution? Download it and replace the last line of the
 `dev` recipe with the devkit directory's `./bin/devkit.sh start`. See the
 [DevKit docs](https://devkit.yaci.xyz/introduction) for both paths.
 
+## Windows
+
+The npm CLI only ships macOS-arm64 and Linux-x64 builds, so on Windows `just dev`
+stops with `Unsupported platform: win32`. Use the Docker distribution instead
+(same ports, same `../.env`):
+
+1. Start Docker Desktop.
+2. Download the release zip from https://github.com/bloxbean/yaci-devkit/releases
+   and unzip it to `~/yaci-devkit` (or set `YACI_DEVKIT_HOME` to wherever you put it).
+3. From Git Bash: `just -f devnet/Justfile dev-docker`. It writes `../.env` and
+   opens the yaci-cli shell. There, type `create-node -o --start` on a fresh chain,
+   or `start` on later runs. Yaci Store is on by default.
+4. Check: `curl http://localhost:8080/api/v1/epochs/latest` returns JSON.
+5. Stop: `exit` in the shell, then `just -f devnet/Justfile stop-docker` (stops
+   the containers and blanks the vars in `../.env`).
+
+If the zip unpacked into a nested `yaci-devkit-<version>/` folder, that's fine:
+the recipes look one level down too.
+
+`just test` and `just clean` drive the npm CLI, so they don't work on Windows.
+
 ## Funding test wallets
 
 Inside the running devnet shell you can top up any address:

@@ -26,7 +26,7 @@ just -f off-chain/Justfile minswap all      # 2. once per devnet: Minswap, its t
 just -f off-chain/Justfile vault setup      # 3. once per devnet: the vault; writes vault.json
 just -f porcini/Justfile dev                # 4. the vault's live value, and the manager's decisions
 just -f off-chain/Justfile vault keeper     # 5. the manager: settles orders, asking y/n first
-just -f frontend/Justfile dev               # 6. this page, on http://localhost:3001
+just -f frontend/Justfile dev               # 6. this page, on http://localhost:3100
 ```
 
 Steps 2 and 3 need `MNEMONIC` in `off-chain/.env.local` (see `off-chain/.env.example`). Porcini (4) is

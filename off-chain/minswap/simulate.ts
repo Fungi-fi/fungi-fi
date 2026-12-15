@@ -137,6 +137,9 @@ const SIM_DIR = fileURLToPath(new URL("./deployed/devnet/simulator/", import.met
 const SERVICE_FILE = SIM_DIR + "service.json";
 const STATUS_FILE = SIM_DIR + "status.json";
 const SERVICE_LOG = SIM_DIR + "service.log";
+// Windows can't deliver SIGTERM (process.kill ends the process at once, with no
+// drain and no summary), so there `stop` drops this file and the service polls it.
+const STOP_FILE = SIM_DIR + "stop.request";
 const OFF_CHAIN = fileURLToPath(new URL("..", import.meta.url));
 
 type ServiceRecord = { pid: number; startedAt: string; args: string[]; log: string };
@@ -165,11 +168,13 @@ async function start() {
   mkdirSync(SIM_DIR, { recursive: true });
   const args = rawArgs.slice(1);
   if (minutesArg === undefined && ordersArg === undefined && !forever) args.push("--forever");
+  rmSync(STOP_FILE, { force: true });
   const fd = openSync(SERVICE_LOG, "a");
   appendFileSync(SERVICE_LOG, `\n=== start ${new Date().toISOString()} ${args.join(" ")}\n`);
   const child = spawn(process.execPath, ["--import", "tsx", "minswap/simulate.ts", "run", "--service", ...args], {
     cwd: OFF_CHAIN,
     detached: true,
+    windowsHide: true, // otherwise Windows opens an empty console window for it
     stdio: ["ignore", fd, fd],
     env: process.env,
   });
@@ -194,7 +199,8 @@ async function stop() {
     if (s) rmSync(SERVICE_FILE);
     return;
   }
-  process.kill(s.pid, "SIGTERM");
+  if (process.platform === "win32") writeFileSync(STOP_FILE, new Date().toISOString() + "\n");
+  else process.kill(s.pid, "SIGTERM");
   process.stdout.write(`stopping pid ${s.pid} (it drains its orders first)… `);
   const deadline = Date.now() + 300_000;
   while (alive(s.pid) && Date.now() < deadline) await sleep(1_000);
@@ -407,6 +413,13 @@ async function run() {
       }
       stopPlacing(sig === "SIGINT" ? "interrupted" : "SIGTERM");
     });
+  }
+  if (serviceChild) {
+    setInterval(() => {
+      if (!existsSync(STOP_FILE)) return;
+      rmSync(STOP_FILE, { force: true });
+      stopPlacing("stop requested");
+    }, 1_000).unref();
   }
 
   // ---------- traders ----------
