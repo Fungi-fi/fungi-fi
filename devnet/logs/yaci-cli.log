@@ -35,3 +35,21 @@
 2026-12-13 18:21:23,477 [           main] WARN  o.s.m.p.p.SyncStatelessMcpPromptProvider - No prompt methods found in the provided prompt objects: []
 2026-12-13 18:21:23,477 [           main] WARN  o.s.m.p.c.SyncStatelessMcpCompleteProvider - No complete methods found in the provided complete objects: []
 2026-12-13 18:21:23,477 [           main] WARN  o.s.m.p.t.SyncStatelessMcpToolProvider   - No tool methods found in the provided tool objects: []
+2026-12-15 00:37:46,665 [           main] WARN  org.jline                                - Unable to create a system terminal, creating a dumb terminal (enable debug logging for more information)
+2026-12-15 00:37:46,698 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-15 00:37:46,698 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-15 00:37:46,698 [           main] WARN  o.s.m.p.p.SyncStatelessMcpPromptProvider - No prompt methods found in the provided prompt objects: []
+2026-12-15 00:37:46,699 [           main] WARN  o.s.m.p.c.SyncStatelessMcpCompleteProvider - No complete methods found in the provided complete objects: []
+2026-12-15 00:37:46,699 [           main] WARN  o.s.m.p.t.SyncStatelessMcpToolProvider   - No tool methods found in the provided tool objects: []
+2026-12-15 00:49:35,380 [           main] WARN  org.jline                                - Unable to create a system terminal, creating a dumb terminal (enable debug logging for more information)
+2026-12-15 00:49:35,411 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-15 00:49:35,411 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-15 00:49:35,411 [           main] WARN  o.s.m.p.p.SyncStatelessMcpPromptProvider - No prompt methods found in the provided prompt objects: []
+2026-12-15 00:49:35,412 [           main] WARN  o.s.m.p.c.SyncStatelessMcpCompleteProvider - No complete methods found in the provided complete objects: []
+2026-12-15 00:49:35,412 [           main] WARN  o.s.m.p.t.SyncStatelessMcpToolProvider   - No tool methods found in the provided tool objects: []
+2026-12-15 13:38:06,285 [           main] WARN  org.jline                                - Unable to create a system terminal, creating a dumb terminal (enable debug logging for more information)
+2026-12-15 13:38:06,319 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-15 13:38:06,319 [           main] WARN  o.s.m.p.r.SyncStatelessMcpResourceProvider - No resource methods found in the provided resource objects: []
+2026-12-15 13:38:06,319 [           main] WARN  o.s.m.p.p.SyncStatelessMcpPromptProvider - No prompt methods found in the provided prompt objects: []
+2026-12-15 13:38:06,319 [           main] WARN  o.s.m.p.c.SyncStatelessMcpCompleteProvider - No complete methods found in the provided complete objects: []
+2026-12-15 13:38:06,319 [           main] WARN  o.s.m.p.t.SyncStatelessMcpToolProvider   - No tool methods found in the provided tool objects: []

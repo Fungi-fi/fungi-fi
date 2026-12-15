@@ -42,3 +42,7 @@ porcini/*.log
 # Frontend: its own .gitignore covers .next/ and .env*. `build/` above would also
 # hide its /api/tx/build route, which is source.
 !frontend/src/app/api/tx/build/
+
+# Downloads for docs/minswap-history (bash docs/minswap-history/fetch.sh)
+docs/minswap-history/data/
+docs/minswap-history/__pycache__/
