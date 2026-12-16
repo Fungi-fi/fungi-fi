@@ -9,7 +9,8 @@ The users' side of fungi-fi's vaults ([`spec/vault.md`](../spec/vault.md)), buil
 
 The page has a card for each of the three vaults, [Conservative, Balanced and Aggressive](../yieldStrategies.md),
 with how each can lose Ada. Their shares are separate: those of one vault are worth nothing to another. A vault
-that isn't set up on the network says so, and the others work.
+that isn't set up on the network says so, and the others work. On preprod or mainnet, its card shows "Coming soon"
+instead of the deposit and withdrawal form; on the devnet it says how to set it up.
 
 The page doesn't fill orders. The vault's manager does, with `settle`: [Porcini](../spec/porcini.md)
 decides when, and `just vault keeper` builds the transaction and asks before sending it. Shares are minted
@@ -81,7 +82,7 @@ such vault.
 ```
 Browser                                  Next.js route handlers (server)
 ───────                                  ───────────────────────────────
-GET /api/config ──────────────────────►  network, from fungi-fi's .env (devnet if INDEXER_URL)
+GET /api/config ──────────────────────►  network, from fungi-fi's .env (devnet if INDEXER_URL), and which vaults have a record
 wallet address (+ CIP-30 UTxOs) ──────►  /api/wallet: balance, and for each vault: its value, my shares, my orders
                                          (every order names its vault)
                                          /api/tx/build: the unsigned order (or cancel)

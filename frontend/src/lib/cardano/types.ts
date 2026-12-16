@@ -13,6 +13,8 @@ export interface ConfigResponse {
   explorer: string | null;
   /** Whether the server offers its devnet wallet (only ever on the devnet). */
   devWallet: boolean;
+  /** The vaults with a record on this network (`just vault setup` wrote it). Off the devnet, the others are coming soon. */
+  deployed: VaultId[];
 }
 
 export interface WalletRequest {

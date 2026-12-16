@@ -62,6 +62,26 @@ export function useVaultPosition() {
   };
 }
 
+/**
+ * Off the devnet, a vault that isn't set up on this network is coming soon: the card shows it
+ * without a form. On the devnet the card says how to set it up instead.
+ */
+export function useComingSoon(): boolean {
+  const { config } = useWallet();
+  const id = useVaultId();
+  return config !== null && config.network !== "devnet" && !config.deployed.includes(id);
+}
+
+/** In place of the form, for a vault that is coming soon. */
+function ComingSoon() {
+  return (
+    <div className="rounded-2xl border border-dashed border-brand-700/30 bg-parchment/60 px-4 py-5 text-center">
+      <p className="font-display text-xl font-semibold text-brand-700">Coming soon</p>
+      <p className="mt-1 text-sm text-bark-light">This vault isn&apos;t open on this network yet.</p>
+    </div>
+  );
+}
+
 export function Stat({ label, children, large }: { label: string; children: ReactNode; large?: boolean }) {
   return (
     <div className={`rounded-2xl bg-parchment/70 ${large ? "px-4 py-4" : "px-3 py-3"}`}>
@@ -109,7 +129,8 @@ export function VaultStats({ large }: { large?: boolean }) {
 /** Where the NAV comes from, and whether the vault is paused. */
 export function VaultNotes() {
   const { vault, missing } = useVaultPosition();
-  if (missing) return <Notice>{missing}</Notice>;
+  const comingSoon = useComingSoon();
+  if (missing) return comingSoon ? null : <Notice>{missing}</Notice>;
   if (!vault) return null;
   return (
     <div className="space-y-2">
@@ -156,8 +177,15 @@ export function PositionPanel() {
 
 type Mode = "deposit" | "withdraw";
 
-/** Deposit / withdraw tabs and form, or a connect button when no wallet is connected. */
+/**
+ * Deposit / withdraw tabs and form, or a connect button when no wallet is connected, or a
+ * "coming soon" note for a vault that isn't set up on this public network.
+ */
 export function VaultActions() {
+  return useComingSoon() ? <ComingSoon /> : <VaultForm />;
+}
+
+function VaultForm() {
   const { wallet, summary, deposit, withdraw, pending, setPickerOpen } = useWallet();
   const id = useVaultId();
   const { vault, shares, sharesFor, lovelaceFor } = useVaultPosition();
