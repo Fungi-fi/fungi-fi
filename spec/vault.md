@@ -347,7 +347,8 @@ just vault setup --vault conservative --pools <token>,<token> --submit
 just vault setup --vault aggressive --pools <token>,<token> --stakes <token>,… --submit
 ```
 
-Only the Balanced vault is set up there. It started with one pool, ADA/tUSDM. Its scripts and tokens are in the
+The Balanced vault is set up there, and started with one pool, ADA/tUSDM. The Conservative vault
+was set up on 2026-12-16, on ADA/tUSDM and ADA/USDM, with the same wallet in every role. Their scripts and tokens are in the
 [README](../README.md#deployed-on-preprod).
 
 ### The keeper

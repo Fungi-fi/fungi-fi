@@ -17,7 +17,7 @@ In plain words, for anyone new to the project. The exact rules are in [`../spec/
 - **The keeper** carries out what Porcini decides, with the manager's key. It asks a person before each transaction, except with `--yes`, for test networks.
 - **We earn** 10% of the *earnings*, when a position is sold for more than it cost. Each deposit or withdrawal order also pays a flat 1 ADA to whoever fills it, the vault's manager. We never take a cut of the money itself.
 
-There are **three vaults, each with its own strategy**: Conservative, Balanced and Aggressive ([how they live side by side](../spec/vault.md#more-than-one-vault)). So far only Balanced is on preprod. What each does, how it can lose ADA, and every other option are in [`yieldStrategies.md`](../yieldStrategies.md).
+There are **three vaults, each with its own strategy**: Conservative, Balanced and Aggressive ([how they live side by side](../spec/vault.md#more-than-one-vault)). So far Balanced and Conservative are on preprod. What each does, how it can lose ADA, and every other option are in [`yieldStrategies.md`](../yieldStrategies.md).
 
 **The risks to understand before we use our own ADA:**
 
